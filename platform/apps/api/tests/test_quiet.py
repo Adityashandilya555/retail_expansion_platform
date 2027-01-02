@@ -2,9 +2,11 @@
 both still say enough to find the fault."""
 
 import asyncio
+import gc
 import json
 import logging
 import sys
+import threading
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -93,7 +95,7 @@ def test_an_error_that_quotes_its_values_is_named_without_them(
     except RuntimeError:
         log.exception("a crash")
     warned, crash = (json.loads(logs.JsonFormatter().format(r)) for r in caplog.records[-2:])
-    assert warned["msg"] == f"couldn't save: {said.partition(': ')[2]}"
+    assert warned["msg"] == f"couldn't save: {said}"
     assert said in crash["exc"]
     # the fault can still be found: where it was, and what came of it
     assert f"in {fails.__name__}" in crash["exc"] and "test_quiet.py" in crash["exc"]
@@ -122,6 +124,48 @@ def test_an_error_without_values_keeps_its_own_text() -> None:
     # a database that was never reached: which, and why
     down = psycopg.OperationalError("connection failed: could not translate host name")
     assert quiet.named(down) == f"OperationalError: {down}"
+
+
+@pytest.mark.parametrize("how", ["%s", "%r"])
+def test_an_error_without_a_text_still_has_its_name(
+    how: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    logging.getLogger("zm_api.test").error("step %s failed: " + how, "charge", TimeoutError())
+    assert line_of(caplog)["msg"] == "step charge failed: TimeoutError"
+    logging.getLogger("zm_api.test").error("step %s failed: " + how, "charge", ValueError("x"))
+    assert line_of(caplog)["msg"] == "step charge failed: ValueError: x"
+
+
+def test_a_thread_and_a_task_nobody_waited_for_are_written_the_same_way(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    before = logging.getLogger().handlers[:]
+    logs.configure()
+
+    async def go() -> None:
+        async def fails() -> None:
+            saved()
+
+        asyncio.create_task(fails())  # noqa: RUF006
+        await asyncio.sleep(0.01)
+        gc.collect()
+
+    try:
+        thread = threading.Thread(target=saved)
+        thread.start()
+        thread.join()
+        asyncio.run(go())
+    finally:
+        logging.getLogger().handlers[:] = before
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [line["msg"] for line in lines] == [
+        "a thread was stopped by an error",
+        "Task exception was never retrieved",
+    ]
+    for line in lines:
+        assert "constraint users_email_key" in line["exc"] and TYPED not in json.dumps(line)
 
 
 def test_a_group_and_an_error_raised_while_handling_one_are_written_too() -> None:

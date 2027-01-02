@@ -103,6 +103,16 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
         people = {u for h in held_by.values() if (u := tasks._person_uuid(h)) is not None}
         names = await tasks.names_of(conn, people)
     newly = tasks.hidden_fields(active.workflow, me.levels) if active else set()
+    seen: dict[str, holders.Viewed] = {}
+    steps: dict[str, holders.OpenStep] = {}
+    for item, on_case, _ in found:
+        workflow = workflows[on_case.release_version]
+        if (flow := tasks._flow(workflow, on_case.flow)) is not None:
+            hidden = newly | tasks.hidden_fields(workflow, me.levels)
+            seen[on_case.code] = holders.Viewed(on_case.id, workflow, flow, hidden)
+            key = raw[item.id]["taskDefinitionKey"]
+            steps[item.id] = holders.OpenStep(on_case.code, key, held_by[item.id])
+    known = await holders.supervised(ctx, me, seen, steps.values())
     out = []
     for item, on_case, _ in sorted(found, key=lambda f: (f[0].created, f[0].id)):
         workflow = workflows[on_case.release_version]
@@ -115,7 +125,9 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
             continue
         hidden = newly | tasks.hidden_fields(workflow, me.levels)
         key = raw[item.id]["taskDefinitionKey"]
-        secret = flow is None or holders.is_secret(workflow, flow, key, hidden)
+        secret = flow is None or (
+            steps[item.id] not in known and holders.is_secret(workflow, flow, key, hidden)
+        )
         out.append(
             Taken(
                 item.id,

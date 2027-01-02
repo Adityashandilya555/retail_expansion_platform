@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import sys
+import threading
 import time
 import uuid
 from contextvars import ContextVar
@@ -63,6 +64,7 @@ def configure(level: str = "info") -> None:
         logging.getLogger(name).handlers.clear()
         logging.getLogger(name).propagate = True
     sys.excepthook = _stopped
+    threading.excepthook = _thread_stopped
 
 
 def _stopped(kind: type[BaseException], exc: BaseException, tb: TracebackType | None) -> None:
@@ -71,6 +73,13 @@ def _stopped(kind: type[BaseException], exc: BaseException, tb: TracebackType | 
         sys.__excepthook__(kind, exc, tb)
         return
     logging.getLogger("zm_api").critical("stopped by an error", exc_info=(kind, exc, tb))
+
+
+def _thread_stopped(args: threading.ExceptHookArgs) -> None:
+    if args.exc_value is None or issubclass(args.exc_type, SystemExit):
+        return
+    what = (args.exc_type, args.exc_value, args.exc_traceback)
+    logging.getLogger("zm_api").error("a thread was stopped by an error", exc_info=what)
 
 
 class RequestLogMiddleware:

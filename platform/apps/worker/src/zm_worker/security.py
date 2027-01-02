@@ -19,6 +19,7 @@ import httpx
 import psycopg
 from cryptography.fernet import InvalidToken
 
+from zm_api import quiet
 from zm_api import secrets as sealed
 from zm_api.context import SERVICE_ACCOUNT
 from zm_worker.dsn import libpq
@@ -159,7 +160,7 @@ def _each_ready(
                 secrets = ctx.secrets  # the same dict `act` seals into: redacts old and new
                 said = act(ctx, engine.rstrip("/"))
             except Exception as exc:
-                message = redact(str(exc) or type(exc).__name__, secrets)
+                message = redact(quiet.text_of(exc) or type(exc).__name__, secrets)
                 log.error("%s failed: %s", what, message, extra={"client": slug})
                 failed.append(slug)
                 if stop:

@@ -43,7 +43,7 @@ Each client's vault also seals each **unsent invite token** (`app.invites.sealed
 ### Logs
 The API and the worker write the same JSON lines (`zm_api.logs`), and send the same errors to Sentry when it is on.
 - **No secrets.** Every string is masked last: URL passwords (`postgresql://user:***@host`), `password=`, bearer tokens, JWTs, known keys and sealed boxes (`zm_api.secrets.scrub`). Provisioning also redacts every sealed value from `last_error` (`runner.redact`).
-- **Nothing a person typed, no file names (issue 703).** `zm_api.quiet` writes an error that quotes its values as its type, SQLSTATE, constraint and table, or as where in the input it was: never the parameters, Postgres's `DETAIL` or the failing row. The traceback, request id, client and route stay, so a fault can still be found. httpx's own line for each call is off, since its address names the file.
+- **No values from databases, forms, files or the engine (issue 703).** `zm_api.quiet` writes an error that quotes its values as its type, SQLSTATE, constraint and table, or as where in the input it was: never the parameters, Postgres's `DETAIL` or the failing row. Of a refusal by the process engine only its type, status and code are written. Any other error keeps its own text, because that is what finds the fault, and now and then it can quote a value (`invalid literal for int(): '…'`). The traceback, request id, client and route stay, so a fault can still be found. httpx's own line for each call is off, since its address names the file.
 - Tests: `apps/api/tests/test_quiet.py`, `test_secrets.py`, `test_sentry.py`, `apps/worker/tests/test_rotate.py`.
 
 **What was written before this** may still hold such values. `HUMAN:` for each environment, once:

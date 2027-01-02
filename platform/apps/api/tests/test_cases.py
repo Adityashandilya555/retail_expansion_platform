@@ -847,11 +847,12 @@ def test_assignee_is_hidden_when_its_field_is() -> None:
     hidden = tasks.hidden_fields(_hide(workflow, "design_allocate", ["legal"]), {"design": 2})
     shown = tasks.hidden_fields(workflow, {"design": 2})
     assert hidden == {"design_exec"} and shown == set()
+    me = uuid.uuid4()
     # assigned from design_exec: its holder only for someone who sees the field
-    assert cases._assignee_shown(flow, item, shown) == "asha-id"  # type: ignore[arg-type]
-    assert cases._assignee_shown(flow, item, hidden) is None  # type: ignore[arg-type]
+    assert cases._assignee_shown(workflow, flow, item, shown, me) == "asha-id"  # type: ignore[arg-type]
+    assert cases._assignee_shown(workflow, flow, item, hidden, me) is None  # type: ignore[arg-type]
     # a group's step has no field behind it
-    assert cases._assignee_shown(flow, group_task, hidden) == "someone"  # type: ignore[arg-type]
+    assert cases._assignee_shown(workflow, flow, group_task, hidden, me) == "someone"  # type: ignore[arg-type]
 
 
 def _hide(workflow: dict[str, Any], form: str, visible_to: list[str]) -> dict[str, Any]:

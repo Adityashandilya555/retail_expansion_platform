@@ -1,6 +1,7 @@
 // "Sites on an older release" on Needs attention (issue 434): the client admin moves running sites to the live release with
 // one decision, a release change, which the worker carries out pass after pass. Two questions: which sites, and for each
-// rule the new release would decide differently, leave its sites on their release or move them keeping what was decided.
+// rule the new release would decide differently, leave its sites on their release or move them keeping what was decided;
+// the sites that miss an approval it added are asked for it, unless the admin says otherwise (issue 844).
 // The preview asks the process engine, so it loads on Review, never with the page. Redoing a stage, per-site choices and
 // repairs stay the Z-Matrix team's: a rule they set to redo is shown, read-only.
 import { Anchor, Button, Group, Modal, MultiSelect, Paper, Radio, Stack, Text, Title } from "@mantine/core";
@@ -16,7 +17,7 @@ type Overview = components["schemas"]["OverviewOut"];
 type Change = NonNullable<Overview["change"]>;
 type Preview = components["schemas"]["PreviewOut"];
 type Site = Preview["sites"][number];
-type Choice = "leave" | "keep";
+type Choice = "leave" | "ask" | "keep";
 
 export const RELEASE_CHANGE = ["app", "admin", "attention", "release-change"];
 /** While a change is open the worker moves sites: its progress is looked at again within this. */
@@ -117,7 +118,7 @@ function Happens({ preview }: { preview: Preview }) {
 
 type RuleGroup = Preview["groups"][number];
 
-/** One changed rule, in plain words, with its choice; a rule the Z-Matrix team redoes has none. */
+/** One changed rule, or one approval the sites miss, in plain words, with its choice; a rule the Z-Matrix team redoes has none. */
 function Rule({ group, redo, choice, set }: { group: RuleGroup; redo: boolean; choice: Choice; set: (c: Choice) => void }) {
   const count = group.sites.length;
   const pairs = group.pairs.map((p) => (group.pairs.length > 1 ? `${p.count}: ${p.was}, now ${p.now}` : `${p.was}; now ${p.now}`)).join(" · ");
@@ -125,7 +126,9 @@ function Rule({ group, redo, choice, set }: { group: RuleGroup; redo: boolean; c
     <Paper withBorder p="sm">
       <Stack gap="xs">
         <Text size="sm" fw={600}>
-          {group.rule_name} in {group.stage_name}: {n(count, "site was", "sites were")} decided under the old rule ({pairs}).
+          {group.can_ask
+            ? `${group.rule_name}: ${n(count, "site", "sites")} passed the step ${group.imported ? "before the import" : "before this approval was added"}. Ask for it now?`
+            : `${group.rule_name} in ${group.stage_name}: ${n(count, "site was", "sites were")} decided under the old rule (${pairs}).`}
         </Text>
         <Expand label="Sites">
           <Group gap="xs">{group.sites.map(caseLink)}</Group>
@@ -137,8 +140,10 @@ function Rule({ group, redo, choice, set }: { group: RuleGroup; redo: boolean; c
         ) : (
           <Radio.Group value={choice} onChange={(v) => set(v as Choice)} aria-label={`${group.rule_name} in ${group.stage_name}`}>
             <Stack gap={4}>
+              {group.can_ask && <Radio value="ask" label="Move them and ask for the approval" description="A stage that needs it waits; everything else goes on" />}
+              {group.can_ask && <Radio value="keep" label="Move them, only from now on" description="These sites never need it" />}
               <Radio value="leave" label="Leave them on their release" />
-              <Radio value="keep" label="Move them, keep what was decided" />
+              {!group.can_ask && <Radio value="keep" label="Move them, keep what was decided" />}
             </Stack>
           </Radio.Group>
         )}
@@ -147,9 +152,9 @@ function Rule({ group, redo, choice, set }: { group: RuleGroup; redo: boolean; c
   );
 }
 
-/** Each rule's choice, from the open change: `leave` when not named. */
-const choicesOf = (change: Change | null) =>
-  Object.fromEntries(Object.entries(change?.changed ?? {}).flatMap(([k, e]) => (e.choice === "keep" ? [[k, "keep" as Choice]] : [])));
+/** Each rule's choice, from the open change; a rule not named follows its default, which the preview says. */
+const choicesOf = (change: Change | null): Record<string, Choice> =>
+  Object.fromEntries(Object.entries(change?.changed ?? {}).flatMap(([k, e]) => (e.choice === "reopen" ? [] : [[k, e.choice]])));
 
 function Section({ overview, open }: { overview: Overview; open: Change | null }) {
   const queries = useQueryClient();
@@ -162,7 +167,7 @@ function Section({ overview, open }: { overview: Overview; open: Change | null }
   const [failed, setFailed] = useState<string | undefined>();
   const redo = new Set(Object.entries(open?.changed ?? {}).flatMap(([k, e]) => (e.choice === "reopen" ? [k] : [])));
   const codes = mode === "choose" && picked.length > 0 ? picked : null;
-  const body = { codes, changed: Object.fromEntries(Object.entries(changed).filter(([, c]) => c === "keep")), sites: {} };
+  const body = { codes, changed, sites: {} };
   const preview = useQuery({
     queryKey: [...RELEASE_CHANGE, "preview", body],
     queryFn: () => must(api.POST("/app/admin/release-change/preview", { body })),
@@ -174,9 +179,7 @@ function Section({ overview, open }: { overview: Overview; open: Change | null }
   for (const [, p] of queries.getQueriesData<Preview>({ queryKey: [...RELEASE_CHANGE, "preview"] })) for (const s of p?.sites ?? []) known.add(s.code);
   const total = overview.older.reduce((t, o) => t + o.sites, 0);
   const was = choicesOf(open);
-  const edits = Object.fromEntries(
-    [...new Set([...Object.keys(was), ...Object.keys(changed)])].filter((k) => !redo.has(k) && (was[k] ?? "leave") !== (changed[k] ?? "leave")).map((k) => [k, changed[k] ?? "leave"]),
-  );
+  const edits = Object.fromEntries(Object.entries(changed).filter(([k, c]) => !redo.has(k) && was[k] !== c));
   const scopeEdited = JSON.stringify(open?.codes ?? null) !== JSON.stringify(codes);
   const dirty = open !== null && (scopeEdited || Object.keys(edits).length > 0);
 
@@ -209,7 +212,7 @@ function Section({ overview, open }: { overview: Overview; open: Change | null }
   };
 
   const p = reviewed ? preview.data : undefined;
-  const moveNow = p ? sum(p.counts, "moves", "moves_keeping", "moves_reopening") : 0;
+  const moveNow = p ? sum(p.counts, "moves", "moves_asking", "moves_keeping", "moves_reopening") : 0;
   return (
     <Stack gap="sm">
       <Title order={2} size="h4">
@@ -270,7 +273,7 @@ function Section({ overview, open }: { overview: Overview; open: Change | null }
                 The new release decides these differently
               </Title>
               {p.groups.map((g) => (
-                <Rule key={g.key} group={g} redo={redo.has(g.key)} choice={changed[g.key] ?? "leave"} set={(c) => setChanged((was) => ({ ...was, [g.key]: c }))} />
+                <Rule key={g.key} group={g} redo={redo.has(g.key)} choice={changed[g.key] ?? (g.choice === "reopen" ? "leave" : g.choice)} set={(c) => setChanged((was) => ({ ...was, [g.key]: c }))} />
               ))}
             </Stack>
           )}

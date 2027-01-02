@@ -77,22 +77,32 @@ def text_of(exc: BaseException) -> str:
 
 def named(exc: BaseException) -> str:
     """The same with its type first, for a line that gives an error and no traceback."""
-    return f"{type(exc).__name__}: {text_of(exc)}"
+    said = text_of(exc)
+    return f"{type(exc).__name__}: {said}" if said else type(exc).__name__
 
 
 def message_of(record: logging.LogRecord) -> str:
-    """A log line's message, with an error among its arguments written as `text_of` does."""
+    """A log line's message, with an error among its arguments written as `named` does: some have
+    no text, and the line may come without a traceback."""
     args: Any = record.args
     if isinstance(args, Mapping):
         args = {k: _arg(v) for k, v in args.items()}
     elif args:
         args = tuple(map(_arg, args))
     said = _arg(record.msg)
-    return str(said) % args if args else str(said)
+    message = str(said) % args if args else str(said)
+    # asyncio's own of an error nobody waited for: the lines after the first print it whole
+    return message.partition("\n")[0] if record.name == "asyncio" else message
+
+
+class Said(str):
+    """Written the same by `%s` and `%r`."""
+
+    __repr__ = str.__str__
 
 
 def _arg(value: Any) -> Any:
-    return text_of(value) if isinstance(value, BaseException) else value
+    return Said(named(value)) if isinstance(value, BaseException) else value
 
 
 def formatted(exc: BaseException) -> str:

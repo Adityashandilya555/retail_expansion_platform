@@ -18,7 +18,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
@@ -62,6 +62,11 @@ def operaton_time(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
 
+def _fault(kind: str | None, status: int | None, code: int | None) -> str:
+    said = [kind or "no type", f"answered {status}"] if status is not None else ["no answer"]
+    return ", ".join(said + ([f"code {code}"] if code is not None else []))
+
+
 class OperatonError(ApiError):
     """Operaton refused or failed: 400 when it rejected the values, else 502.
     `upstream_status` is None when it was unreachable or didn't answer JSON."""
@@ -86,10 +91,16 @@ class OperatonError(ApiError):
         self.details = details
         self.upstream_message: str | None = None
         """What the engine said (`message`), set where the answer was read; for callers that show
-        it to a person (a refused repair, #243)."""
+        it to a person (a refused repair, #243). It can quote what someone typed, so a log line
+        has `fault` instead (issue 703)."""
         self.upstream_code: int | None = None
         """The engine's error `code`, set with the message: a RestException's is its cause's
         (rest/exception/ExceptionHandlerHelper.java:58-72 at v2.2.2)."""
+
+    @property
+    def fault(self) -> str:
+        """What a log line says of it: its type, status and code, never the engine's own words."""
+        return _fault(self.upstream_type, self.upstream_status, self.upstream_code)
 
     @property
     def locked(self) -> bool:
@@ -168,7 +179,8 @@ class OperatonClient:
                 body = _json(response)
                 upstream = body if isinstance(body, dict) else {}
                 kind, message = upstream.get("type"), str(upstream.get("message") or "")
-                error = f"{kind}: {message}"
+                code = upstream.get("code") if isinstance(upstream.get("code"), int) else None
+                error = _fault(kind, status, code)  # its words may quote a value (issue 703)
                 if status == 404 or (status == 500 and _NOT_FOUND.search(message)):
                     raise NotFound("Not found")
                 details = upstream.get("details")
@@ -176,8 +188,7 @@ class OperatonClient:
                     op, status, kind, details if isinstance(details, dict) else None
                 )
                 refused.upstream_message = message or None
-                code = upstream.get("code")
-                refused.upstream_code = code if isinstance(code, int) else None
+                refused.upstream_code = code
                 raise refused
             if not response.content:
                 return None
@@ -912,6 +923,20 @@ class OperatonClient:
         path = f"decision-definition/{_id(decision_id)}/evaluate"
         body = {"variables": variables(values)}
         return await self._call("evaluate_decision", "POST", path, json=body)
+
+    async def histories(self, ids: Sequence[str]) -> dict[str, Json]:
+        """`history_instance` of many, by id, 100 a call (`POST /history/process-instance`,
+        `processInstanceIds`); one the history no longer has is left out."""
+        out: dict[str, Json] = {}
+        for n in range(0, len(ids), 100):
+            found = await self._call(
+                "histories",
+                "POST",
+                "history/process-instance",
+                json={"processInstanceIds": list(ids[n : n + 100])},
+            )
+            out |= {i["id"]: i for i in found}
+        return out
 
     async def history_instances(self, business_key: str) -> list[Json]:
         """`GET /history/process-instance` of one business key: a case's main process and every

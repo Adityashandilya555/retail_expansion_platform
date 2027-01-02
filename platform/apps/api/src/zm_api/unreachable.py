@@ -316,9 +316,7 @@ async def give(
         try:
             async with handovers.handing(ctx, case.id, [task_id]) as conn:
                 await handovers.refuse_if_moved(ctx, out.task, out.offered)
-                await ctx.operaton.hand(task_id, str(to))
-                if await handovers.granted(ctx, task_id):
-                    await handovers.grant(ctx, task_id, None)
+                await handovers.hand_to_one(ctx, task_id, str(to))
                 async with conn.begin():
                     await reassign.record(
                         conn,

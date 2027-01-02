@@ -106,7 +106,8 @@ class Vault:
         elif "from app.case_repairs" in sql:
             rows = self.repairs
         else:
-            assert "pg_advisory" in sql or "from app.users" in sql, sql
+            known = ("pg_advisory", "from app.users", "from app.missing_approvals")
+            assert any(k in sql for k in known), sql
         return SimpleNamespace(
             all=lambda: rows,
             __iter__=lambda: iter(rows),
