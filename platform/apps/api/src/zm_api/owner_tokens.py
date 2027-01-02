@@ -72,9 +72,9 @@ _COLUMNS = "id, name, created_at, last_used_at, may_create_clients"
 
 
 async def create(conn: AsyncConnection, owner_id: UUID, name: str) -> NewOwnerToken:
-    """A new token for the owner; 401 once they are suspended or gone (a sign-in outlives that
-    by up to 15 minutes), 409 once they hold MAX_LIVE live ones. Their row stays locked until the
-    transaction ends, so creates at the same moment count one after another."""
+    """A new token for the owner; 401 once they are suspended or gone, 409 once
+    they hold MAX_LIVE live ones. Their row stays locked until the transaction ends, so creates at
+    the same moment count one after another."""
     active = await conn.execute(
         text("select 1 from platform.owners where id = :owner and status = 'active' for update"),
         {"owner": owner_id},

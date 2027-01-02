@@ -30,7 +30,7 @@ import hashlib
 import hmac
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -51,6 +51,7 @@ from zm_api import (
     secrets,
     tasks,
     uniques,
+    visitor,
 )
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
@@ -86,6 +87,9 @@ SKEW = 300
 """Seconds a signed delivery's timestamp may be off from now."""
 RATE = (120, 60.0)
 """Deliveries a client takes a minute from one address, all events together."""
+RATE_IP = (600, 60.0)
+"""Deliveries a minute from one address to any client, counted before the client is looked up: one
+sender may serve several."""
 NO_CASE = "No case has that code"
 SEVERAL = "More than one case has that code"
 NOTHING_WAITS = "Nothing of the case waits for this event now"
@@ -235,18 +239,21 @@ async def _system_user(conn: AsyncConnection) -> UUID:
     return found
 
 
+async def held(conn: AsyncConnection, case_ids: Iterable[UUID]) -> set[UUID]:
+    """Those whose last hold or resume (issue 220) was a hold."""
+    last = await conn.execute(
+        text(
+            "select distinct on (case_id) case_id, action from app.case_controls"
+            " where case_id = any(:c) and action in ('hold', 'resume')"
+            " order by case_id, at desc, id desc"
+        ),
+        {"c": sorted(set(case_ids))},
+    )
+    return {r.case_id for r in last if r.action == "hold"}
+
+
 async def _held(conn: AsyncConnection, case_id: UUID) -> bool:
-    """The case's last hold or resume (issue 220) was a hold."""
-    last = (
-        await conn.execute(
-            text(
-                "select action from app.case_controls where case_id = :c"
-                " and action in ('hold', 'resume') order by at desc, id desc limit 1"
-            ),
-            {"c": case_id},
-        )
-    ).scalar_one_or_none()
-    return last == "hold"
+    return case_id in await held(conn, [case_id])
 
 
 async def _case_workflow(conn: AsyncConnection, case: tasks.Case) -> dict[str, Any]:
@@ -314,7 +321,7 @@ async def _deliver(
         if refused or not sent:  # else it may have taken it: the values stay
             await _forget(ctx, case, submission)
             if not refused:
-                await one_value.take_back(ctx, case, engine)
+                await one_value.take_back(ctx, case, engine, values)
         if _down(e):
             raise ServiceUnavailable(ENGINE_DOWN) from None  # the sender (or person) tries again
         if not refused:
@@ -449,11 +456,14 @@ async def receive(client: str, event: str, request: Request, response: Response)
     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
     the engine was unavailable, or the case is being changed right now: send it again."""
+    address = visitor.address(request)
+    if not request.app.state.hook_ip_limit.allow(address):
+        raise TooManyRequests(retry_after=60)
     ctx = await request.app.state.resolver.resolve(client)
     if ctx is None:
         raise NotFound("No such client")
     limit: RateLimit = request.app.state.hook_limit
-    if not limit.allow(f"{ctx.client.slug} {request.client.host if request.client else '-'}"):
+    if not limit.allow(f"{ctx.client.slug} {address}"):
         raise TooManyRequests(retry_after=60)
     body = await _read(request)
     async with ctx.db.connect() as conn:

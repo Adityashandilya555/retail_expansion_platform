@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import delegation, handovers, reassign, releases, scope, tasks
 from zm_api.errors import (
@@ -315,6 +316,25 @@ def test_claim_takes_an_unassigned_step_and_records_it(
     assert row["k"] == "claim" and row["to"] == ASHA and row["by"] == ASHA
 
 
+def test_taking_and_asking_read_nothing_from_the_pool_once_done(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#749: a full pool then would say "Busy, try again" about a step that did change hands."""
+    engine, name = Engine(), delegation._name
+
+    async def reading(ctx: Any, user_id: uuid.UUID) -> str:
+        if engine.calls:
+            raise PoolTimeout("QueuePool limit of size 5")
+        return await name(ctx, user_id)
+
+    monkeypatch.setattr(delegation, "_name", reading)
+    ctx = ctx_of(Db(), engine)
+    opens(monkeypatch, view())
+    assert run(delegation.claim(ctx, ASHA, "t1")).assignee_name == "Asha"
+    opens(monkeypatch, view(assignee=ASHA))
+    assert run(delegation.delegate(ctx, ASHA, "t1", BOB)).assignee_name == "Bob"
+
+
 def test_claim_is_409_with_another_403_when_unable_and_a_no_op_for_the_holder(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
@@ -512,11 +532,12 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
 
     monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB, name="Bob"))
-    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}))
+    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}, key="k1"))
     assert done == delegation.Resolved("t1")
     assert engine.calls[-1] == ("resolve", "t1") and ("complete", "t1") not in engine.calls
     assert db.ran("update app.task_delegations set values")[0] == {
         "v": {"note": "ok"},  # what is Bob's: a computed value is the API's, again on the submit
+        "key": "k1",
         "id": 7,
     }
     assert db.ran("set resolved_at = now()") == [{"id": 7}]
@@ -550,18 +571,15 @@ def test_a_submit_that_is_not_a_delegates_is_left_to_the_normal_one(
 def test_an_away_covers_submit_completes_the_step_as_a_normal_submit(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
-    """The cover is doing the step, not answering the absent owner: the row is closed, the
-    engine's `resolve` is not called and the normal submit (None) books the values."""
+    """The cover is doing the step, not answering the absent owner: the engine's `resolve` is not
+    called, the normal submit (None) books the values, and only after it the row is closed."""
     db, engine = Db(), Engine()
     db.answer("resolved_at is null order by id", [waiting(kind="away")])
-
-    async def check(*_: Any) -> tuple:
-        return {"note": "ok"}, None, None, []
-
-    monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB))
     assert run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {})) is None
-    assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    assert not db.ran("set resolved_at = now()")
+    run(delegation.covered(ctx_of(db, engine), BOB, "t1"))
+    assert db.ran("set resolved_at = now()") == [{"t": "t1", "me": BOB}]
     assert engine.calls == []
     assert not db.ran("update app.task_delegations set values")
 
@@ -672,10 +690,15 @@ def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:
 # --- away ----------------------------------------------------------------------------------------
 
 TODAY = date(2026, 12, 5)
+HERE = {
+    "select 1 from app.users": [1],
+    "select is_client_admin": [False],  # the caller is active, and no client admin
+    "for share": [SimpleNamespace(id=i) for i in (ASHA, BOB, CAT)],
+}
 
 
 def test_an_away_window_is_for_the_person_or_a_client_admin(people: dict) -> None:
-    db = Db({"select 1 from app.users": [1], "select is_client_admin": [False]})
+    db = Db(HERE)
     ctx = ctx_of(db, Engine())
     window = (TODAY, TODAY + timedelta(days=5), CAT)
     put = run(delegation.put_away(ctx, ASHA, ASHA, *window))  # myself
@@ -692,9 +715,10 @@ def test_an_away_window_is_for_the_person_or_a_client_admin(people: dict) -> Non
 
 
 def test_an_away_window_must_make_sense(people: dict) -> None:
-    ctx = ctx_of(Db({"select 1 from app.users": [1]}), Engine())
+    ctx = ctx_of(Db(HERE), Engine())
     for args, path in (
         ((TODAY, TODAY - timedelta(days=1), CAT), "/ends_on"),
+        ((TODAY, TODAY + timedelta(days=90), CAT), "/ends_on"),  # 91 days (issue 674)
         ((TODAY, TODAY, ASHA), "/cover"),  # covering myself
         ((TODAY, TODAY, uuid.uuid4()), "/cover"),  # not active here
     ):
@@ -703,19 +727,57 @@ def test_an_away_window_must_make_sense(people: dict) -> None:
         assert refused.value.errors[0].path == path
 
 
+def test_a_window_lasts_at_most_90_days(people: dict) -> None:
+    db = Db(HERE)
+    run(delegation.put_away(ctx_of(db, Engine()), ASHA, ASHA, TODAY, TODAY + timedelta(89), CAT))
+    assert len(db.ran("insert into app.away")) == 1
+
+
+def test_only_an_active_caller_reads_sets_or_removes_a_window(people: dict) -> None:
+    """Issue 674: 401 as anywhere else, for their own window and, once an admin, for another's."""
+    db = Db({**HERE, "select is_client_admin": []})
+    ctx = ctx_of(db, Engine())
+    for person in (ASHA, BOB):
+        for change in (
+            delegation.get_away(ctx, ASHA, person),
+            delegation.put_away(ctx, ASHA, person, TODAY, TODAY, CAT),
+            delegation.delete_away(ctx, ASHA, person),
+        ):
+            with pytest.raises(Unauthorized):
+                run(change)
+    assert not any("app.away" in sql for sql, _ in db.log)
+    ((sql, _), *_) = db.log
+    assert "status = 'active' and not is_system" in sql
+
+
+def test_a_window_needs_an_active_person(people: dict) -> None:
+    active = [SimpleNamespace(id=i) for i in (BOB, CAT)]
+    db = Db({**HERE, "select is_client_admin": [True], "for share": active})
+    with pytest.raises(Conflict, match="They aren't active"):
+        run(delegation.put_away(ctx_of(db, Engine()), BOB, ASHA, TODAY, TODAY, CAT))
+    assert db.ran("insert into app.away") == []
+
+
+def test_the_sweep_asks_for_active_people_only() -> None:
+    """Issue 674: a window hands nothing over, and keeps nothing, without both of them."""
+    db = Db()
+    assert run(delegation.sweep_away(ctx_of(db, Engine()))) == {}
+    windows, over = (sql for sql, _ in db.log if "app.away" in sql)
+    for sql in (windows, over):
+        assert "p.id = a.user_id and p.status = 'active'" in sql
+        assert "c.id = a.cover and c.status = 'active'" in sql
+
+
 def test_an_away_window_is_read_and_removed(people: dict) -> None:
     row = SimpleNamespace(starts_on=TODAY, ends_on=TODAY, cover=CAT, name="Cat")
-    db = Db({"select 1 from app.users": [1], "from app.away a": [row]})
+    db = Db({**HERE, "from app.away a": [row]})
     ctx = ctx_of(db, Engine())
     assert run(delegation.get_away(ctx, ASHA, ASHA)) == delegation.Away(
         ASHA, TODAY, TODAY, CAT, "Cat"
     )
     run(delegation.delete_away(ctx, ASHA, ASHA))
     assert db.ran("delete from app.away") == [{"id": ASHA}]
-    assert (
-        run(delegation.get_away(ctx_of(Db({"select 1 from app.users": [1]}), Engine()), ASHA, ASHA))
-        is None
-    )
+    assert run(delegation.get_away(ctx_of(Db(HERE), Engine()), ASHA, ASHA)) is None
 
 
 def task_row(task_id: str) -> dict[str, Any]:
@@ -755,7 +817,7 @@ def test_away_sweep_delegates_then_returns(monkeypatch: pytest.MonkeyPatch) -> N
     """AC6: in the window, Asha's tasks without a delegation go to Cat (`away`); after it, the
     pending away delegation is resolved back."""
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
-    db = Db({"select user_id, cover, by_user": [window]})
+    db = Db({"select a.user_id, a.cover, a.by_user": [window]})
     engine = Engine()
     ctx = sweep_world(monkeypatch, db, engine, ["t1", "t2"])
     # t2 was delegated before (asked, or resolved by the cover): left alone
@@ -787,7 +849,7 @@ def test_the_sweep_leaves_a_step_with_its_holder_when_the_cover_is_barred(
 ) -> None:
     """#217: a cover who submitted what the step approves can't be handed it."""
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
-    db = Db({"select user_id, cover, by_user": [window]})
+    db = Db({"select a.user_id, a.cover, a.by_user": [window]})
     engine = Engine()
     ctx = sweep_world(monkeypatch, db, engine, ["t1"])
     BARRED.add(CAT)
@@ -879,7 +941,7 @@ def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
     out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over, **rows}), Flaky(held))))
     assert out == {"returned": 1, "failed": 1}
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
-    db = Db({"select user_id, cover, by_user": [window]})
+    db = Db({"select a.user_id, a.cover, a.by_user": [window]})
     bad = Engine(fail={"delegate": RuntimeError("engine down")})
     ctx = sweep_world(monkeypatch, db, bad, ["t1"])
     assert run(delegation.sweep_away(ctx)) == {"failed": 1}
@@ -892,7 +954,7 @@ def test_a_step_handed_on_since_it_was_looked_at_stays_where_it_is(
     """Issue 506: Bob got Asha's step meanwhile. Her release or question, the away sweep and her
     leaving take it from nobody."""
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
-    db, engine = Db({"select user_id, cover, by_user": [window]}), Engine()
+    db, engine = Db({"select a.user_id, a.cover, a.by_user": [window]}), Engine()
     ctx = sweep_world(monkeypatch, db, engine, ["t1"])
     opens(monkeypatch, view(assignee=ASHA))
 
@@ -979,7 +1041,7 @@ def test_a_leavers_step_on_a_busy_case_is_reported_and_the_others_move(
 
 def test_the_sweep_leaves_a_busy_case_to_the_next_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
-    db, engine = Db({"select user_id, cover, by_user": [window]}), Engine()
+    db, engine = Db({"select a.user_id, a.cover, a.by_user": [window]}), Engine()
     ctx = sweep_world(monkeypatch, db, engine, ["t1"])
     with monkeypatch.context() as m:
         busy_case(m, "t1")

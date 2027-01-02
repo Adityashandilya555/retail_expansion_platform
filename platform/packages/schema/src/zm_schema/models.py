@@ -394,6 +394,9 @@ class HoldControl(_Model):
     and timers move by the time held, and days in stage leave it out; a due date read from a date
     field is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due
     meanwhile happens on resume."""
+    extend_by: list[PolicyPerformer] | None = Field(default=None, min_length=1)
+    """Who may give a step more time while the case is held (issue 720): only they, however many
+    days. Unset, or nobody of them can (the only one holds the step): client admins."""
 
 
 class CloseControl(_Model):
@@ -789,7 +792,39 @@ class ReassignPolicy(_Model):
 
     by: PolicyBy = "level_above"
     reason_required: bool = True
+    holder: bool = False
+    """Whoever holds a step may give it to others who could do it (issue 712), and nothing else."""
     exceptions: list[PolicyException] = []
+
+
+class ExtendRung(_Model):
+    """Who may give a step more time, and how much (issue 720)."""
+
+    who: Literal["level_above", "top_level", "client_admins"] | PolicyPerformer
+    """`level_above`: a member of the stage's department above the step's level; `top_level`: at
+    the department's highest level; or a department level or a role that is named."""
+    max_days: Annotated[int, Field(ge=1, le=365)] | None = None
+    """The most days a step gets in all with their word. Unset, on the last one only: no limit."""
+
+
+ExtendRungs = Annotated[list[ExtendRung], Field(min_length=1, max_length=5)]
+
+
+class ExtendException(_Model):
+    """Who decides for one stage's or one step's work instead; a step's own counts first."""
+
+    stage: str | None = None
+    step: str | None = None
+    rungs: ExtendRungs
+
+
+class ExtendPolicy(_Model):
+    """Who may give a step more time (issue 720), always with a reason. A request goes to the first
+    whose `max_days` covers it, all the extensions of that step together, and up from there when
+    they don't answer. Nobody gives time to a step they hold."""
+
+    rungs: ExtendRungs
+    exceptions: list[ExtendException] = []
 
 
 for _m in (SeesWhen, Role, Org):
@@ -1148,6 +1183,10 @@ class ApprovalStep(_Model):
     form: str | None = None
     """What the approver fills in (issue 505), e.g. the date of the approval: asked for and saved
     only with Approve. Mode `one` only: several people would write over each other's answers."""
+    needed_by: list[str] = []
+    """The later stages of the same flow that need this approval (issue 844), by key. When a new
+    release adds the approval, a running site already past its step is asked for it and goes on; it
+    waits only before these stages, and at its end. None: it waits only at its end."""
 
 
 class RejectTo(_Model):
@@ -1159,7 +1198,8 @@ class Approval(_Model):
     chain: list[ApprovalStep] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
     allow_self: bool = False
-    """Whoever submitted the task may approve it too (#217); off: separation of duties."""
+    """Whoever did the task may approve it too (#217): submitted it, helped fill it in, or corrected
+    its values since; off: separation of duties."""
     if_all_barred: Literal["allow_with_reason"] | RoleApprover | DeptLevel | None = None
     """Issue 503: when everyone who could take an approval step did the work themselves or decided
     another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did
@@ -2097,6 +2137,9 @@ class Flow(_Model):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release this flow's steps besides the people they are for
     (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."""
+    extend_by: ExtendPolicy | None = None
+    """Who may give an open step more time than its deadline, and up to how many days (issue 720).
+    Unset: whoever `reassign` lets move the step, without a limit."""
     correct_by: list[CorrectEntry] | None = None
     """Who may correct a submitted value (#260), each entry any field or only some (issue 476).
     Unset: client admins, any field."""

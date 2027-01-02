@@ -58,7 +58,7 @@ SERVICE_PASSWORDS = {
 }
 SERVICE_PASSWORDS["down"] = SERVICE_PASSWORDS["pilot"]  # nothing listens there anyway
 PG_ISO = int(os.environ.get("PG_ISO_PORT", "5434"))
-VAULTS = {"pilot": 54322, "qsr": PG_ISO}
+VAULTS = {"pilot": int(os.environ.get("PG_PILOT_PORT", "54322")), "qsr": PG_ISO}
 ENGINES = {
     "pilot": f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', 8080)}/engine-rest",
     "qsr": f"http://localhost:{os.environ.get('OPERATON_ISO_PORT', 8081)}/engine-rest",
@@ -642,7 +642,8 @@ def test_users_get_the_published_ui_for_their_departments(clients: Clients) -> N
     assert legal["client"] == {**LOOK, "theme": "quartz"}
     assert [n["page"] for n in legal["nav"]] == ["home", "sites", "legal"]
     page = next(p for p in legal["pages"] if p["key"] == "legal")
-    assert [b["block"] for b in page["regions"]["main"]] == ["task_inbox", "case_table"]
+    assert [b["block"] for b in page["regions"]["main"]] == ["task_inbox"]
+    assert [b["block"] for b in page["regions"]["below"]] == ["case_table"]  # issue 731
     assert legal["flows"][0]["case_label"] == "Site"
     assert "legal" not in [n["page"] for n in bd["nav"]] + [p["key"] for p in bd["pages"]]
 

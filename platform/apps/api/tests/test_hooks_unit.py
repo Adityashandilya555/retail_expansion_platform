@@ -27,6 +27,7 @@ from zm_api import (
     tasks,
     uniques,
 )
+from zm_api.auth import RateLimit
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -139,7 +140,8 @@ class FakeDb:
                     db.locked = True
                     return Res(1)
                 if "from app.case_controls" in sql:
-                    return Res(db.control)
+                    held = SimpleNamespace(case_id=CASE.id, action=db.control)
+                    return Res(rows=[held] if db.control else [])
                 if "from app.events_inbox" in sql:
                     return Res(rows=list(db.inbox.values()))
                 if "insert into app.events_inbox" in sql:
@@ -344,6 +346,22 @@ def test_no_client_is_404_no_secret_or_no_event_401() -> None:
     with TestClient(create_app(Resolver(context(HMAC)))) as http:  # type: ignore[arg-type]
         assert http.post("/hooks/other/vendor_signed", json={}).status_code == 404
         assert http.post("/hooks/acme/nope", json={}).status_code == 401
+
+
+def test_deliveries_are_limited_by_address_before_the_lookup() -> None:
+    """Issue 677: whichever clients they name, known or not."""
+    asked: list[str] = []
+
+    class Asked(Resolver):
+        async def resolve(self, slug: str) -> Any:
+            asked.append(slug)
+            return await super().resolve(slug)
+
+    app = create_app(Asked(context(HMAC)))  # type: ignore[arg-type]
+    app.state.hook_ip_limit = RateLimit(2, 60.0, clock=lambda: 0.0)
+    with TestClient(app) as http:
+        codes = [http.post(f"/hooks/{c}/x", json={}).status_code for c in ("no", "acme", "acme")]
+    assert codes == [404, 401, 429] and asked == ["no", "acme"]
 
 
 def test_a_replay_under_a_new_id_or_an_old_timestamp_is_401() -> None:

@@ -1,16 +1,22 @@
 """S3-59 without the stack: where an imported case starts (`stage_tokens` on linear, parallel and
 join flows), the dry run of a 36-site sheet, people and list rows, and the mappings."""
 
+import asyncio
+import base64
 import io
+import threading
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from openpyxl.utils import get_column_letter
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from zm_api import imports, tasks
-from zm_api.errors import UnprocessableContent
+from zm_api import imports, sheets, tasks
+from zm_api.errors import ServiceUnavailable, UnprocessableContent
 from zm_schema.models import Department, Region
 
 from .test_tasks_unit import matrix_retail
@@ -824,3 +830,116 @@ def test_a_person_column_keeps_to_the_rows_region_and_splits_several() -> None:
         None,
     ]
     assert [p.plan.action for p in found] == ["import", "import", "refuse", "refuse"]
+
+
+def test_a_refused_sheet_is_422() -> None:
+    """Issue 675: before anything of the client's is read, whatever is wrong with the file."""
+    for name, data, said in (
+        ("x.xlsx", b"PK", sheets.NOT_XLSX),
+        ("x.csv", b"a,b\n", "no rows"),
+        ("x.csv", None, "didn't arrive whole"),
+    ):
+        content = "*" if data is None else base64.b64encode(data).decode()
+        body = imports.SheetIn(kind="people", file_name=name, content=content)
+        with pytest.raises(UnprocessableContent) as refused:
+            asyncio.run(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
+        assert said in str(refused.value.detail)
+
+
+def test_other_requests_run_while_a_sheet_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    started, go = threading.Event(), threading.Event()
+
+    def slow(*_: Any) -> Any:
+        started.set()
+        assert go.wait(10)
+        raise sheets.SheetError("done")
+
+    monkeypatch.setattr(sheets, "read_apart", slow)
+
+    async def both() -> str:
+        body = imports.SheetIn(kind="people", file_name="x.csv", content="")
+        reading = asyncio.create_task(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
+        assert await asyncio.to_thread(started.wait, 10)  # the loop goes on meanwhile
+        assert not reading.done()
+        go.set()
+        with pytest.raises(UnprocessableContent) as refused:
+            await reading
+        return str(refused.value.detail)
+
+    assert asyncio.run(both()) == "done"
+
+
+def test_only_a_few_sheets_wait_to_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next upload is turned away at once; every place is free again after."""
+    go = threading.Event()
+
+    def slow(*_: Any) -> Any:
+        assert go.wait(10)
+        raise sheets.SheetError("done")
+
+    monkeypatch.setattr(sheets, "read_apart", slow)
+
+    async def many() -> list[Any]:
+        body = imports.SheetIn(kind="people", file_name="x.csv", content="")
+        sent = [
+            asyncio.create_task(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
+            for _ in range(imports.MAX_READING)
+        ]
+        await asyncio.sleep(0)  # each has taken its place
+        with pytest.raises(ServiceUnavailable) as full:
+            await imports.upload(body, None, uuid.uuid4())  # type: ignore[arg-type]
+        assert full.value.headers == {"Retry-After": "60"}
+        go.set()
+        return await asyncio.gather(*sent, return_exceptions=True)
+
+    ended = asyncio.run(many())
+    assert [type(e) for e in ended] == [UnprocessableContent] * imports.MAX_READING
+    assert imports._reading == 0
+
+
+def test_a_row_without_a_connection_ends_the_batch_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#749: the rows before it are counted, and the next call goes on from it."""
+    rows = [SimpleNamespace(plan=SimpleNamespace(row=i, action="import")) for i in range(5)]
+    saved: list[dict[str, Any]] = []
+    full = {3}
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield self
+
+        begin = connect
+
+        async def execute(self, _: Any, p: dict[str, Any]) -> Any:
+            saved.append(p)
+            row = SimpleNamespace(imported=p["i"], skipped=0, failed=p["f"], errors=p["e"])
+            return SimpleNamespace(one=lambda: row)
+
+    async def plan(*_: Any) -> Any:
+        return rows, None, None
+
+    async def person(*_: Any) -> None: ...
+
+    async def start(_c: Any, _r: Any, _t: Any, _i: Any, p: Any, _b: Any) -> None:
+        if p.plan.row in full:
+            raise PoolTimeout("QueuePool limit")
+
+    monkeypatch.setattr(imports, "plan", plan)
+    monkeypatch.setattr(imports.tasks, "person", person)
+    monkeypatch.setattr(imports, "start_imported", start)
+
+    def run(position: int) -> Any:
+        batch = SimpleNamespace(
+            id=uuid.uuid4(), kind="cases", target="f", mapping={}, position=position, total=5
+        )
+        monkeypatch.setattr(imports, "ImportMapping", dict)
+        return asyncio.run(imports.run_batch(SimpleNamespace(db=Db()), uuid.uuid4(), batch))  # type: ignore[arg-type]
+
+    out = run(0)
+    assert (out.position, out.imported, out.failed, out.done) == (3, 3, 0, False)
+    assert (saved[-1]["pos"], saved[-1]["st"]) == (3, "running")
+    with pytest.raises(PoolTimeout):  # nothing done this time: "Busy, try again"
+        run(3)
+    full.clear()
+    out = run(3)
+    assert (out.position, out.imported, out.done) == (5, 2, True)

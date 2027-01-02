@@ -25,7 +25,7 @@ from zm_api.agent import tools
 from zm_api.errors import BadRequest, UnprocessableContent
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
-from zm_schema import coverage, migrate
+from zm_schema import coverage, migrate, process
 from zm_schema.blocks import blocks_in, tasks_in
 from zm_schema.conditions import today_in
 from zm_schema.models import FieldType, Unit, WorkflowV1
@@ -562,6 +562,56 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "reassign",
     ),
     (
+        "set_flow_policy",  # issue 720: who gives a step more time, and how much
+        {
+            "flow": "store_launch",
+            "extend_by": {
+                "rungs": [{"who": "level_above", "max_days": 3}, {"who": "top_level"}],
+                "exceptions": [
+                    {
+                        "stage": "legal",
+                        "rungs": [
+                            {
+                                "who": {"department": "legal", "level": 2, "or_above": True},
+                                "max_days": 5,
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+        lambda d: d["flows"][0]["extend_by"],
+        {
+            "rungs": [{"who": "level_above", "max_days": 3}, {"who": "top_level"}],
+            "exceptions": [
+                {
+                    "stage": "legal",
+                    "rungs": [
+                        {
+                            "who": {"department": "legal", "level": 2, "or_above": True},
+                            "max_days": 5,
+                        }
+                    ],
+                }
+            ],
+        },
+    ),
+    (
+        "set_flow_controls",  # issue 720: and while a case is on hold
+        {
+            "flow": "store_launch",
+            "withdraw": None,
+            "hold": {
+                "who": [{"initiator": True}],
+                "clock": "pause",
+                "extend_by": [{"department": "legal", "level": 2, "or_above": False}],
+            },
+            "close": None,
+        },
+        lambda d: d["flows"][0]["controls"]["hold"]["extend_by"],
+        [{"department": "legal", "level": 2, "or_above": False}],
+    ),
+    (
         "set_delegable",
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],
@@ -988,8 +1038,11 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "remove_block",
-        {"page": "management", "region": "main", "index": 1},
-        lambda d: page(d, "management")["regions"]["main"],
+        {"page": "management", "region": "below", "index": 0},
+        lambda d: (
+            page(d, "management")["regions"]["main"]
+            + page(d, "management")["regions"].get("below", [])
+        ),
         [{"block": "task_inbox", "props": {"scope": "team"}}],
     ),
     (
@@ -1239,8 +1292,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 GOES_IN = {
     "case_header": {"case": ["header"]},
     "case_activity": {"case": ["activity"]},
-    "kpi_strip": {"standard": ["hero", "main"]},
-    "activity_feed": {"standard": ["main", "aside"]},
+    "kpi_strip": {"standard": ["hero", "main", "below"]},
+    "activity_feed": {"standard": ["main", "aside", "below"]},
 }
 
 # (tool, arguments, where to look in the result, what is there)
@@ -1298,6 +1351,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
         (True, {"paths_proved", "brief_example"}),
     ),
+    ("list_overwritten", {}, lambda r: r["data"], []),  # nothing is published
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
     ("check_publish", {}, lambda r: r["ok"] or r["summary"] == tools.NO_SANDBOX, True),
@@ -1362,7 +1416,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "get_block_manifest",
         {"block": "task_inbox"},
         lambda r: (r["data"]["goes_in"], r["data"]["props"]["properties"]["scope"]["enum"]),
-        ({"standard": ["main", "aside"]}, ["mine", "team"]),
+        ({"standard": ["main", "aside", "below"]}, ["mine", "team"]),
     ),
     (
         "list_brand_assets",  # S3-39: what a block's `image` can name; nothing uploaded yet
@@ -1376,7 +1430,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: {la["name"]: [g["key"] for g in la["regions"]] for la in r["data"]},
         {
             "case": ["header", "overview", "tasks", "activity", "documents"],
-            "standard": ["hero", "main", "aside"],
+            "standard": ["hero", "main", "aside", "below"],
         },
     ),
 ]
@@ -1788,13 +1842,18 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.checks = []  # #354: the proof records, as app.draft_checks holds them
 
     async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
-                           paths: Any, ok: bool, by: Any, _release: str) -> None:  # fmt: skip
+                           paths: Any, ok: bool, by: Any, _release: str,
+                           process_sha: str) -> None:  # fmt: skip
         state.checks.append(
-            {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok}
-        )
+            {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok,
+             "process": process_sha}
+        )  # fmt: skip
 
-    async def proved(_conn: Any, sha: str) -> set[str]:
-        return {p for c in state.checks if c["sha"] == sha for p in c["paths"]}
+    async def proved(_conn: Any, doc: Any, sha: str) -> set[str]:
+        now = process.digest(doc)
+        return {
+            p for c in state.checks if c["sha"] == sha or c["process"] == now for p in c["paths"]
+        }
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
@@ -2310,6 +2369,33 @@ def test_an_approval_everyone_is_barred_from_gets_a_fallback(held: SimpleNamespa
     assert "if_all_barred" not in task(held.doc, "fc_send")["approval"]
     refused = call(held, "set_approval_chain", {**chain, "if_all_barred": {"role": "nope"}})
     assert not refused["ok"] and "is not in org.roles" in json.dumps(refused)
+
+
+def test_an_approval_names_the_stages_that_need_it(held: SimpleNamespace) -> None:
+    """Issue 844: told once, kept when the chain changes, and only a later stage may be named."""
+    args = {**ARGS["set_approval_chain"], "task_id": "bd_site_details", "send_back_to": []}
+    own = held.doc["flows"][0]["stages"][0]["key"]
+
+    def chain(**more: Any) -> dict[str, Any]:
+        return {**args, "chain": [{**args["chain"][0], **more}]}
+
+    def named() -> Any:
+        (task,) = [
+            t
+            for t in tasks_in(held.doc["flows"][0]["stages"][0]["tasks"])
+            if t["id"] == "bd_site_details"
+        ]
+        return task["approval"]["chain"][0].get("needed_by")
+
+    said = call(held, "set_approval_chain", chain(needed_by=["bd_loi"]))
+    assert said["ok"] and "before bd_loi" in said["summary"], said
+    assert named() == ["bd_loi"]
+    assert call(held, "set_approval_chain", chain())["ok"]
+    assert named() == ["bd_loi"]
+    wrong = call(held, "set_approval_chain", chain(needed_by=[own]))
+    assert not wrong["ok"] and "name a later one" in wrong["errors"][0]["message"]
+    assert call(held, "set_approval_chain", chain(needed_by=[]))["ok"]
+    assert named() is None
 
 
 def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
@@ -3046,6 +3132,7 @@ def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespac
     flow["reassign"] = {"by": [{**bd}]}
     flow["controls"] = {"hold": {"who": [{**bd}]}}
     flow["escalate_to"] = [{**bd}]
+    flow["extend_by"] = {"rungs": [{"who": {**bd}}]}
     flow["notify"] = [{"on": "completed", "to": {**bd}, "channel": "email"}]
     held.doc["fields"]["picked"] = {"type": "user", "label": "P", "pick_from": {"department": "bd"}}
     uses = tools._department_uses(held.doc, "bd", 2)
@@ -3054,7 +3141,15 @@ def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespac
         "approval chain of nso_readiness",
         *(
             f"{k} of flow {flow['key']}"
-            for k in ("repair_by", "correct_by", "reassign", "controls", "escalate_to", "notify")
+            for k in (
+                "repair_by",
+                "correct_by",
+                "reassign",
+                "controls",
+                "escalate_to",
+                "extend_by",
+                "notify",
+            )
         ),
     } <= set(uses)
     assert "field picked (who it may pick)" in tools._department_uses(held.doc, "bd", 1)
@@ -3063,6 +3158,7 @@ def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespac
     after = [x["level"] for x in tools._level_refs(held.doc) if x["department"] == "bd"]
     assert sorted(after) == sorted([2, *({1: 2, 2: 1}.get(n, n) for n in before)])  # the pick's
     assert flow["repair_by"] == [{"department": "bd", "level": 1}]
+    assert flow["extend_by"]["rungs"][0]["who"]["level"] == 1  # issue 720
     assert region["level"] == 1 and held.doc["fields"]["picked"]["pick_from"]["level"] == 2
 
 
@@ -3408,6 +3504,34 @@ def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNam
     assert result["ok"], result
     assert result["summary"].endswith(". Removed KPIs on its stages: k_vet, k_to")
     assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
+
+
+def test_a_block_placed_on_a_flows_page_shows_that_flow(held: SimpleNamespace) -> None:
+    """Issue 750: a list that names no flow shows the release's first one, on any page."""
+    with_vendor_flow(held)
+
+    def home() -> Doc:
+        return next(p for p in held.doc["apps"]["pages"] if p["key"] == "home")
+
+    place = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+
+    def placed(**props: Any) -> Any:
+        assert (r := call(held, "place_block", {**place, "props": props, "index": 0}))["ok"], r
+        return home()["regions"]["main"][0]["props"]
+
+    assert placed(columns=["code"]) == {"columns": ["code"]}  # a page about no flow
+    home()["flow"] = "vendor_onboarding"
+    assert placed(columns=["code"]) == {"columns": ["code"], "flow": "vendor_onboarding"}
+    assert placed(flow="store_launch") == {"flow": "store_launch"}  # as asked
+
+    def updated(**props: Any) -> Any:
+        at = {"page": "home", "region": "main", "index": 0, "draft_sha256": READ}
+        assert (r := call(held, "update_block", {**at, "props": props}))["ok"], r
+        return home()["regions"]["main"][0]["props"]
+
+    # an update replaces every prop: left out, the flow is the page's again
+    assert updated(columns=["title"]) == {"columns": ["title"], "flow": "vendor_onboarding"}
+    assert updated(flow="store_launch") == {"flow": "store_launch"}
 
 
 def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
@@ -4106,6 +4230,12 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
     assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
     assert flow()["correct_by"] == [cfo]
+    assert "holder" not in flow()["reassign"]
+    # issue 712: and whoever holds a step
+    policy = {"by": [lead], "reason_required": True, "holder": True}
+    given = sent("set_flow_policy", {"flow": "store_launch", "reassign": policy})
+    assert call(held, "set_flow_policy", given)["ok"]
+    assert flow()["reassign"] == policy
     # issue 476: only the fields of a form, and a name no form of the flow has is refused
     scoped = {**lead, "only": {"forms": ["legal_licensing"]}}
     only = call(
@@ -6332,7 +6462,13 @@ def test_a_simulated_normal_path_is_proved_until_the_next_edit(
     )  # fmt: skip
     assert normal not in unproved(held)
     assert normal not in [g["path"] for g in call(held, "validate_draft", {})["gaps"]]
-    # any edit is a new draft: what was proved before it doesn't count
+    # a new word leaves the process as it was, and its proof (issue 735)
+    first = held.doc["flows"][0]["stages"][0]["key"]
+    renamed = {"flow": "store_launch", "stage": first, "name": "Another name"}
+    result = call(held, "update_stage", sent("update_stage", renamed))
+    assert result["ok"] and sha(held.doc) != check["sha"], result
+    assert normal not in unproved(held)
+    # a new field doesn't: what was proved before it doesn't count
     assert call(held, "add_field", sent("add_field", ADD_FIELD))["ok"]
     assert normal in unproved(held)
 
@@ -6719,9 +6855,11 @@ def test_add_department_page_twice_adds_one_page_and_one_menu_item(held: SimpleN
             ],
             "main": [
                 {"block": "task_inbox", "props": {"scope": "team"}},
-                {"block": "case_table", "props": {"flow": "store_launch", "stages": ["legal"]}},
             ],
             "aside": [{"block": "stage_pipeline", "props": {"flow": "store_launch"}}],
+            "below": [  # across the page (issue 731)
+                {"block": "case_table", "props": {"flow": "store_launch", "stages": ["legal"]}},
+            ],
         },
     }
     assert [n for n in apps["nav"] if n["page"] == "legal"] == [
@@ -6907,15 +7045,43 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     assert "work on phase 6, Views" in steps["summary"]
 
 
+@pytest.mark.parametrize("template", ["matrix-retail", "qsr"])
+def test_renaming_through_the_tools_keeps_every_proof(held: SimpleNamespace, template: str) -> None:
+    """Issue 735: the tools write defaults beside the word they change; that is no change."""
+    doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == template))
+    was, buttons = process.digest(doc), 0
+    for step in [t for f in doc["flows"] for s in f["stages"] for t in tasks_in(s["tasks"])]:
+        if not step.get("outcomes"):
+            continue
+        held.doc = copy.deepcopy(doc)
+        new = [
+            {"to": None, "comment_required": False, "reject_reasons": [], **o, "label": "New"}
+            for o in step["outcomes"]
+        ]
+        args = {"task_id": step["id"], "outcomes": new}
+        result = call(held, "set_outcomes", sent("set_outcomes", args))
+        assert result["ok"], (step["id"], result)
+        assert process.digest(held.doc) == was, step["id"]
+        buttons += 1
+    for key, field in doc["fields"].items():
+        held.doc = copy.deepcopy(doc)
+        known = {k: v for k, v in field.items() if k in ARGS["update_field"]}
+        args = {**ARGS["update_field"], **known, "key": key, "label": "New"}
+        result = call(held, "update_field", sent("update_field", args))
+        assert result["ok"], (key, result)
+        assert process.digest(held.doc) == was, key
+    assert buttons and doc["fields"]
+
+
 def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """What Publish refuses on the draft, by path: its errors, then its checks."""
     from zm_api import checks, publish
     from zm_api.errors import UnprocessableContent
 
-    async def none(_conn: Any) -> Any:
+    async def none(*_: Any) -> Any:
         return set()
 
-    monkeypatch.setattr(drafts, "proved_now", none)
+    monkeypatch.setattr(drafts, "proved", none)
     try:
         publish._compile("held", held.doc, [], {})
         asyncio.run(checks.at_publish(None, held.ctx, held.doc, None))  # type: ignore[arg-type]

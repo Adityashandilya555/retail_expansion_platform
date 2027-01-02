@@ -1,9 +1,11 @@
 """Shared unit-test fixtures: two fake registry rows (pilot-local, qsr-local) and their tokens."""
 
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -11,6 +13,7 @@ from typing import Any
 import jwt
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import handovers, reassign, secrets, uniques
 from zm_api.registry import Client
@@ -33,9 +36,101 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
     async def moving(*_: Any) -> AsyncIterator[None]:
         yield None
 
+    async def hold(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(reassign, "hold", hold)
     monkeypatch.setattr(uniques, "reserving", moving)
     monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
+
+
+# A request that waits for a second connection while it holds one can stop the whole client: five of
+# them hold the vault's pool and wait for each other (#749). These places still do, each for a lock
+# or a write that has to outlive what runs within it. By the function that holds the connection:
+# which functions may take another meanwhile (None: whatever it runs), and why.
+_CASE_START = {
+    "cases.visible",
+    "imports.start_imported",
+    "limits.at_start",
+    "tasks._next_seq",
+    "tasks._start_case",
+    "uniques._seen",
+}
+NESTED_ON_PURPOSE: dict[str, tuple[set[str] | None, str]] = {
+    "uniques.guard": (
+        _CASE_START,
+        "the locks on the case's unique values last until the case is saved, by a transaction of"
+        " its own, and its number is kept even when the start fails",
+    ),
+    "tasks.start_case": (None, "the idempotency key's lock, around the whole start"),
+    "imports.run": (None, "one tab runs an import; each row is saved on its own"),
+    "imports.undo_import": (None, "no batch of the import runs meanwhile"),
+    "rehearsal.undo_samples": (None, "as the import's undo, by an owner"),
+    "agent/loop._claimed": (None, "one turn of a conversation at a time; what it says is kept"),
+    "migration.start": (None, "one move at a time; the move before it is settled on its own"),
+    "repair.repair": (
+        {"repair._reopen"},
+        "the case's lock is held; the new process is linked in a transaction of its own, on a"
+        " connection taken before the engine restarts the case",
+    ),
+    "rehearsal._casting": (None, "one cast is made at a time, by an owner"),
+    "tasks.reconcile": ({"reassign.moving"}, "the worker's pass, one task after another"),
+}
+
+_held: ContextVar[tuple[tuple[AsyncConnection, str], ...]] = ContextVar("held", default=())
+"""The connections the running request took, and where. A task it starts inherits them; two tasks
+side by side don't count against each other."""
+
+
+def _place() -> str:
+    """Where the app is: `module.function:line`, innermost first; empty for a test's own code."""
+    out: list[str] = []
+    frame = sys._getframe(2)
+    while frame is not None:
+        code = frame.f_code
+        if "/zm_api/" in code.co_filename:
+            module = code.co_filename.rsplit("/zm_api/", 1)[1].removesuffix(".py")
+            out.append(f"{module}.{code.co_name}:{frame.f_lineno}")
+        frame = frame.f_back
+    return " < ".join(out[:4])
+
+
+def _function(place: str) -> str:
+    return place.split(":", 1)[0]
+
+
+@pytest.fixture(scope="session")
+def _nested() -> Iterator[list[str]]:
+    """Each connection the app took while it held another of the same pool."""
+    found: list[str] = []
+    start = AsyncConnection.start
+
+    async def counted(self: AsyncConnection, is_ctxmanager: bool = False) -> AsyncConnection:
+        place = _place()
+        held = [(c, p) for c, p in _held.get() if c.sync_connection is not None and not c.closed]
+        for conn, holder in held:
+            if not holder or not place or conn.engine.pool is not self.engine.pool:
+                continue
+            allowed, _ = NESTED_ON_PURPOSE.get(_function(holder), (set(), ""))
+            if allowed is not None and _function(place) not in allowed:
+                found.append(f"{place}\n    while holding the one from {holder}")
+        await start(self, is_ctxmanager)
+        _held.set((*held, (self, place)))
+        return self
+
+    AsyncConnection.start = counted  # type: ignore[method-assign]
+    yield found
+    AsyncConnection.start = start  # type: ignore[method-assign]
+
+
+@pytest.fixture(autouse=True)
+def nested(_nested: list[str]) -> Iterator[list[str]]:
+    """Fails a test in which a request asked for a second connection while it held one (#749)."""
+    yield _nested
+    found = sorted(set(_nested))
+    _nested.clear()
+    assert not found, "A second connection was asked for at\n  " + "\n  ".join(found)
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +167,25 @@ def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.fixture(autouse=True)
+def no_more_time(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody gave a step of the fake databases more time (issue 720), and none of their steps is
+    offered to somebody by name."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import more_time, team
+
+    async def none(*_: object) -> list[object]:
+        return []
+
+    async def nothing(*_: object) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(more_time, "open_rows", none)
+    monkeypatch.setattr(team, "_offered_by_name", none)
+    monkeypatch.setattr(more_time, "agreed_dues", nothing)
+
+
+@pytest.fixture(autouse=True)
 def no_reworks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake databases hold no case a repair paused a stage of (issue 550), and no answers saved
     on a step it cancelled."""
@@ -84,6 +198,20 @@ def no_reworks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(rework, "paused", none)
     monkeypatch.setattr(step_drafts, "unsent", none)
+
+
+@pytest.fixture(autouse=True)
+def no_moves(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No case of the fake databases is on its way to another release (issue 844)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import migration
+
+    async def nothing(*_: object) -> dict[str, object]:
+        return {}
+
+    for name in ("on_the_way", "read_ahead", "as_it_is"):
+        monkeypatch.setattr(migration, name, nothing)
 
 
 @pytest.fixture
@@ -135,6 +263,30 @@ def no_checks(
 @pytest.fixture
 def real_checks() -> None:
     """Asks `no_checks` to leave `zm_api.checks` as it is."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def owner_check() -> Iterator[Any]:
+    """Every owner a test signs in as is active (issue 679): most have no row. For the session,
+    since module fixtures act as owners too."""
+    from zm_api import context
+
+    real = context.owner_active
+
+    async def active(*_: object) -> bool:
+        return True
+
+    context.owner_active = active
+    yield real
+    context.owner_active = real
+
+
+@pytest.fixture
+def real_owner_check(owner_check: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check as the app does it: the owner has a row, and it is active."""
+    from zm_api import context
+
+    monkeypatch.setattr(context, "owner_active", owner_check)
 
 
 @pytest.fixture

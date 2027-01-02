@@ -86,16 +86,20 @@ def apply_ready(clients: list[tuple[str, bytes | None]]) -> dict[str, list[str]]
     Clients registered by provision-local keep no admin password in the registry and are skipped
     (scripts/dev-up.sh migrates them). One client failing (its vault down, secrets that don't
     open) doesn't stop the others; then this raises, so the deploy stops and the running API
-    stays. Like provisioning, `apply` also sets the `zm_engine` and `zm_api` passwords to the
-    registry's, so every API deploy reverts a role password changed only in the vault: rotate
-    them through the registry."""
+    stays. So does a client whose name the API would no longer look up (`registry.is_slug`): the
+    console never made one, `provision-local` could. Like provisioning, `apply` also sets the
+    `zm_engine` and `zm_api` passwords to the registry's, so every API deploy reverts a role
+    password changed only in the vault: rotate them through the registry."""
     from zm_api import secrets as sealed
+    from zm_api.registry import SLUG, is_slug
     from zm_worker.provision.supabase import _dsn
 
     applied: dict[str, list[str]] = {}
     failed = []
     for slug, box in clients:
         try:
+            if not is_slug(slug):
+                raise ValueError(f"the API serves only names like {SLUG}: rename this client first")
             secrets: dict[str, Any] = sealed.unseal(box) if box else {}
             if "supabase_ref" not in secrets:
                 log.info("skipped: a local client, dev-up.sh migrates it", extra={"client": slug})

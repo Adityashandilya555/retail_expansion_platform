@@ -181,7 +181,7 @@ class RecordingEngine:
         self.calls: list[tuple] = []
         self.asked: dict[str, str] = {}  # task definition key -> its owner, a colleague helping
         self.values = {"root": ASHA, "stage": ASHA}
-        self.local: dict[str, Any] = {}
+        self.local: dict[tuple[str, str], Any] = {}  # (task, variable) -> value
 
     def _call(self, *call: Any) -> None:
         assert not self.db.transaction_open(), f"a transaction is open during {call}"
@@ -204,11 +204,11 @@ class RecordingEngine:
         return []
 
     async def task_variable(self, task_id: str, name: str) -> Any:
-        return self.local.get(task_id)
+        return self.local.get((task_id, name))
 
     async def set_task_local(self, task_id: str, values: dict) -> None:
         self._call("local", task_id, *values.values())
-        (self.local[task_id],) = values.values()
+        self.local |= {(task_id, k): v for k, v in values.items()}
 
     async def set_assignee(self, task_id: str, user_id: str | None) -> None:
         self._call("assignee", task_id, user_id)
@@ -384,7 +384,7 @@ def test_a_field_hidden_from_the_caller_is_403_and_cannot_reassign(
         return found.view
 
     monkeypatch.setattr(tasks, "open_task", open_task)
-    with pytest.raises(Forbidden, match="can't see who this step is for"):
+    with pytest.raises(Forbidden, match="can't see decides who"):
         asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t-design_recce"))
     with pytest.raises(Forbidden):
         asyncio.run(
@@ -740,13 +740,13 @@ def test_given_to_a_person_the_hand_over_to_a_group_ends(
     a reassignment that is put back leaves that as it was."""
     db = FakeDb()
     engine = RecordingEngine(db, {"design_recce": ASHA}, fail="find_instances" if fails else None)
-    engine.local["t-design_recce"] = ",role__cfo,"
+    engine.local["t-design_recce", "zm_granted"] = ",role__cfo,"
     if fails:
         with pytest.raises(RuntimeError):
             run(monkeypatch, db, engine, "design_recce")
     else:
         run(monkeypatch, db, engine, "design_recce")
-    assert engine.local["t-design_recce"] == (",role__cfo," if fails else None)
+    assert engine.local["t-design_recce", "zm_granted"] == (",role__cfo," if fails else None)
 
 
 def test_to_group_on_a_field_step_is_409(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -900,7 +900,7 @@ def test_reassignable_lists_a_group_steps_people_and_a_field_steps_pickable(
     found = asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t1"))
     assert found.field == "payer" and found.pickable.people == [ben]
     view.hidden = frozenset({"payer"})
-    with pytest.raises(Forbidden, match="can't see who"):
+    with pytest.raises(Forbidden, match="can't see decides who"):
         asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t1"))
 
 

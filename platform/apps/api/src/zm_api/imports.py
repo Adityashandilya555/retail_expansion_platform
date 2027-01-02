@@ -19,6 +19,7 @@ join downstream per finished predecessor, so a join waits for only the branches 
 (`stage_tokens`). A completed or closed case starts at its end event and ends at once.
 """
 
+import asyncio
 import base64
 import binascii
 import io
@@ -26,6 +27,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -40,15 +42,31 @@ from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
-from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FormInvalid,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.releases import ReleaseRow
-from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
+from zm_compiler.compile import (
+    GATE_TURN,
+    UNDOABLE,
+    cleanup_marks,
+    milestone_flag,
+    pass_var,
+    step_ref,
+)
 from zm_schema import picks
+from zm_schema.approvals import points
 from zm_schema.conditions import rows_vars
 from zm_schema.missing import Placed
 from zm_schema.models import WorkflowV1, after_keys, after_step, after_triggers, gated
@@ -331,6 +349,13 @@ def done_marks(workflow: Mapping[str, Any], flow_key: str, done: Collection[str]
         if after_step(e) and e["stage"] in done:
             out[milestone_flag(step_ref(e, workflow.get("schema_version")))] = "true"
     return out
+
+
+def passes(workflow: Mapping[str, Any], flow_key: str, definition_id: str) -> dict[str, str]:
+    """A case started past the flow's start event passes its waiting points as one that starts there
+    does (issue 844): nothing was asked before it came in that this release doesn't know of."""
+    flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
+    return {pass_var(p): definition_id for p in points(workflow, flow)}
 
 
 def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> list[ImportField]:
@@ -1243,6 +1268,7 @@ async def start_imported(
         definition = await ctx.operaton.definition_in(
             release.deployment_id, release.process_keys[flow_key]
         )
+        engine_values |= passes(release.workflow, flow_key, definition["id"])
         instance = await ctx.operaton.start(
             definition["id"], business_key=code, values=engine_values, before=p.before
         )
@@ -1357,7 +1383,7 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
         importer = await tasks.person(conn, uid)
     imported = skipped = failed = 0
     errors: list[str] = []
-    for p in planned[batch.position : upto]:
+    for n, p in enumerate(planned[batch.position : upto], batch.position):
         if p.plan.action != "import":
             if p.plan.action == "skip":
                 skipped += 1
@@ -1391,6 +1417,11 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
         except ApiError as e:
             failed += 1
             errors.append(f"Row {p.plan.row}: {e.detail}")
+        except PoolTimeout:  # #749: what is done counts, and the next batch goes on from this row
+            if n == batch.position:
+                raise
+            upto = n
+            break
     if batch.kind == "people" and upto == batch.total:
         # managers once every row is in, so a manager later in the sheet exists
         errors += await _managers(ctx, [p for p in planned if p.plan.action != "refuse"])
@@ -1429,7 +1460,14 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     )
 
 
-WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignments")
+WORK = (
+    "submissions",
+    "comments",
+    "value_corrections",
+    "files",
+    "task_reassignments",
+    "deadline_extensions",
+)
 """Tables whose rows on a case mean someone worked on it: undo refuses then (deleting the case
 would delete them too)."""
 
@@ -1599,18 +1637,44 @@ async def list_imports(ctx: ClientCtx) -> list[PastImport]:
         return [PastImport(**r) for r in rows.mappings()]
 
 
+_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zm-sheet")
+"""Sheets are read off the event loop, one at a time (issue 675)."""
+MAX_READING = 4
+"""Uploads read or waiting at once: each holds its whole file."""
+_reading = 0
+
+
+async def _read_next(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """`_read` in its turn, or 503 at once when enough wait."""
+    global _reading
+    if _reading >= MAX_READING:
+        raise ServiceUnavailable(
+            "Other sheets are being read: try again in a minute", headers={"Retry-After": "60"}
+        )
+    _reading += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_reader, _read, name, content)
+    finally:
+        _reading -= 1
+
+
+def _read(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """The headers and rows of an uploaded sheet, as they are stored; 422 saying why not."""
+    try:
+        headers, rows = sheets.read_apart(name, base64.b64decode(content, validate=True))
+    except (binascii.Error, sheets.SheetError) as e:
+        message = str(e) if isinstance(e, sheets.SheetError) else "The file didn't arrive whole"
+        raise UnprocessableContent(message) from e
+    if not rows:
+        raise UnprocessableContent("The sheet has a header row but no rows")
+    return headers, rows
+
+
 @routes.post("", status_code=201)
 async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
     """Read the sheet and keep its rows for the dry run; nothing is imported yet. The mapping
     is the one saved for this kind and target, or one suggested from the headers."""
-    try:
-        data = base64.b64decode(body.content, validate=True)
-        sheet = sheets.read(body.file_name, data)
-    except (binascii.Error, sheets.SheetError) as e:
-        message = str(e) if isinstance(e, sheets.SheetError) else "The file didn't arrive whole"
-        raise UnprocessableContent(message) from e
-    if not sheet.rows:
-        raise UnprocessableContent("The sheet has a header row but no rows")
+    headers, rows = await _read_next(body.file_name, body.content)
     target = None if body.kind == "people" else body.target
     async with ctx.db.begin() as conn:
         release = await _release(conn)
@@ -1622,9 +1686,9 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
             )
         ).scalar_one_or_none()
         mapping = (
-            _kept(saved, sheet.headers)
+            _kept(saved, headers)
             if saved
-            else _suggested(release, body.kind, sheet.headers, targets, target)
+            else await asyncio.to_thread(_suggested, release, body.kind, headers, targets, target)
         )
         import_id = (
             await conn.execute(
@@ -1636,9 +1700,9 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
                     "k": body.kind,
                     "t": target,
                     "n": body.file_name,
-                    "h": sheet.headers,
-                    "r": [sheets.jsonable(r) for r in sheet.rows],
-                    "total": len(sheet.rows),
+                    "h": headers,
+                    "r": rows,
+                    "total": len(rows),
                     "u": uid,
                 },
             )
@@ -1682,7 +1746,8 @@ async def get_import(import_id: UUID, ctx: ClientCtx) -> ImportOut:
     mapping = (
         ImportMapping(**batch.mapping)
         if batch.mapping
-        else _suggested(
+        else await asyncio.to_thread(
+            _suggested,
             release,
             batch.kind,
             batch.headers,

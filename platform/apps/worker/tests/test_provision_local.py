@@ -52,6 +52,15 @@ def test_an_unknown_slug_needs_a_template(full_env: None, capsys) -> None:
     assert "--template" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("slug", ["pilot-", "Pilot", "a b", "a" * 41])
+def test_a_slug_the_api_would_not_serve_is_refused(full_env: None, capsys, slug: str) -> None:
+    """Issue 677."""
+    args = ["provision-local", slug, "--template", "qsr", "--dsn", "x", "--operaton-url", "u"]
+    with pytest.raises(SystemExit):
+        worker.main(args)
+    assert "inner hyphens" in capsys.readouterr().err
+
+
 @pytest.fixture
 def seen(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, local.LocalClient]]:
     calls: list[tuple[str, local.LocalClient]] = []

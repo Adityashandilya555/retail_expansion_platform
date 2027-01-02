@@ -18,7 +18,7 @@ import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import archives, case_controls, cases, endings, pauses, tasks
+from zm_api import archives, case_controls, cases, endings, pauses, tasks, workdays
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonClient
 from zm_compiler import compile
@@ -27,9 +27,15 @@ from zm_worker import reminders
 from zm_worker import working_days as wd
 
 from .test_working_days import WORKFLOW, doc
-from .test_working_days_engine import AUTH, REST, _at
+from .test_working_days_engine import _at
 
 pytestmark = pytest.mark.integration
+# one client's engine and its own vault: what reads the engine's tables needs the two together
+REST = f"http://localhost:{os.environ.get('OPERATON_ISO_PORT', 8081)}/engine-rest"
+AUTH = (
+    os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
+    os.environ.get("ZM_ISO_ADMIN_USER_PASSWORD", "zm-iso-local-only"),
+)
 PG = f"localhost:{os.environ.get('PG_ISO_PORT', 5434)}/postgres"
 PASSWORD = os.environ.get("ZM_ISO_API_DB_PASSWORD", "zm-api-iso-local")
 DAY = timedelta(days=1)
@@ -104,7 +110,14 @@ class World:
         )
 
 
-async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[None]]) -> None:
+async def _with_case(
+    raw: dict[str, Any],
+    check: Callable[[World], Awaitable[None]],
+    steps: int = 3,
+    adjusted: bool = True,
+    **values: str,
+) -> None:
+    """`adjusted` False: as a case is until the worker's first pass."""
     slug, code = f"t{uuid.uuid4().hex[:6]}", f"T-{uuid.uuid4().hex[:6]}"
     version = uuid.uuid4().int % 10**9
     release = compile(WorkflowV1.model_validate(copy.deepcopy(raw)), slug)
@@ -124,19 +137,22 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
         with psycopg.connect(f"postgresql://postgres:postgres@{PG}", autocommit=True) as vault:
             try:
                 tomorrow = f"{datetime.now(UTC) + DAY:%Y-%m-%d}"
-                values = {"initiator_groups": ",bd__L1,", "inspection_date": tomorrow}
+                given = {"initiator_groups": ",bd__L1,", "inspection_date": tomorrow} | values
                 body = {
                     "businessKey": code,
-                    "variables": {k: {"value": v, "type": "String"} for k, v in values.items()},
+                    "variables": {k: {"value": v, "type": "String"} for k, v in given.items()},
                 }
                 key = release.process_keys["f"]
                 started = await rest.post(f"/process-definition/key/{key}/start", json=body)
                 assert started.status_code == 200, started.text
+                forms = {
+                    k: {"schema": f.schema, "layout": f.layout} for k, f in release.forms.items()
+                }
                 vault.execute(
                     "insert into app.releases (version, deployment_id, workflow, forms, ui,"
                     " routing_vars, process_keys, sha256)"
-                    " values (%s, %s, %s, '{}', '{}', '{}', '{}', 'x')",
-                    [version, deployment, json.dumps(raw)],
+                    " values (%s, %s, %s, %s, '{}', '{}', '{}', 'x')",
+                    [version, deployment, json.dumps(raw), json.dumps(forms)],
                 )
                 vault.execute(
                     "insert into app.cases (flow_key, code, release_version, process_instance_id,"
@@ -152,8 +168,11 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
                     def __getattr__(self, name: str) -> Any:
                         return getattr(op, name)
 
-                    async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-                        return await op.all_tasks({**query, "processInstanceBusinessKey": code})
+                    async def all_tasks(
+                        self, query: dict[str, Any], **page: Any
+                    ) -> list[dict[str, Any]]:
+                        mine = {**query, "processInstanceBusinessKey": code}
+                        return await op.all_tasks(mine, **page)
 
                     async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
                         if "processInstanceId" in query:
@@ -165,10 +184,11 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
                 client = SimpleNamespace(slug=slug, stage="live")
                 ctx = SimpleNamespace(db=db, operaton=Mine(), client=client)
                 for _ in range(100):  # a stage starts as an async job
-                    if len(await op.all_tasks({"processInstanceBusinessKey": code})) == 3:
+                    if len(await op.all_tasks({"processInstanceBusinessKey": code})) == steps:
                         break
                     await asyncio.sleep(0.2)
-                await wd.adjust(ctx)
+                if adjusted:
+                    await wd.adjust(ctx)
                 await check(World(ctx, case, vault))
             finally:
                 vault.execute("delete from app.cases where code = %s", [code])
@@ -292,7 +312,7 @@ def test_closing_a_held_case_ends_its_pause() -> None:
     asyncio.run(_with_case(workflow(None), check))
 
 
-def _next_holiday(cal: wd.WorkCalendar) -> tuple[date, wd.WorkCalendar]:
+def _next_holiday(cal: workdays.WorkCalendar) -> tuple[date, workdays.WorkCalendar]:
     """The next working day, and the calendar once it is a holiday."""
     day = datetime.now(cal.tz).date() + DAY
     while not cal.working(day):
@@ -307,7 +327,7 @@ def test_a_holiday_added_later_moves_the_open_working_day_deadlines() -> None:
     worked["sla"]["on_breach"] = {"after": "P3D", "from": "created", "do": "close_case"}
 
     async def check(w: World) -> None:
-        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        cal = workdays.WorkCalendar.of(doc(raw).org.calendar)
         day, off = _next_holiday(cal)
         (opened,) = [
             _at(t["created"])
@@ -315,15 +335,15 @@ def test_a_holiday_added_later_moves_the_open_working_day_deadlines() -> None:
             if t["taskDefinitionKey"] == "worked"
         ]
 
-        def counted(cal: wd.WorkCalendar) -> dict[str, datetime]:
-            due = wd.add(opened, "P2D", cal)
+        def counted(cal: workdays.WorkCalendar) -> dict[str, datetime]:
+            due = workdays.add(opened, "P2D", cal)
             return {
                 "worked": due,
-                "worked/DURATION": wd.add(due, "P1D", cal),
-                "worked_breach/DURATION": wd.add(opened, "P3D", cal),
+                "worked/DURATION": workdays.add(due, "P1D", cal),
+                "worked_breach/DURATION": workdays.add(opened, "P3D", cal),
             }
 
-        def same(found: dict[str, datetime], cal: wd.WorkCalendar) -> bool:
+        def same(found: dict[str, datetime], cal: workdays.WorkCalendar) -> bool:
             return all(abs(found[k] - v) < timedelta(seconds=2) for k, v in counted(cal).items())
 
         async def shown() -> datetime | None:
@@ -373,7 +393,7 @@ def test_a_holiday_moves_an_approval_by_two_people_and_its_one_breach() -> None:
             ]
             return [_at(t["due"]) for t in found], breach
 
-        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        cal = workdays.WorkCalendar.of(doc(raw).org.calendar)
         day, off = _next_holiday(cal)
         dues, breach = await step()
         assert len(dues) == 2
@@ -382,7 +402,7 @@ def test_a_holiday_moves_an_approval_by_two_people_and_its_one_breach() -> None:
             assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
             moved, late = await step()
             assert min(moved) > max(dues) and late > breach
-            assert abs(late - wd.add(moved[0], "P1D", off)) < timedelta(seconds=2)
+            assert abs(late - workdays.add(moved[0], "P1D", off)) < timedelta(seconds=2)
         finally:
             w.vault.execute("delete from app.holidays where date = %s", [day])
 
@@ -410,23 +430,23 @@ def test_a_deadline_whose_parts_count_other_days() -> None:
     }
 
     async def check(w: World) -> None:
-        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        cal = workdays.WorkCalendar.of(doc(raw).org.calendar)
         mine = {"processInstanceBusinessKey": w.case.code}
         opened = {t["taskDefinitionKey"]: _at(t["created"]) for t in await w.op.all_tasks(mine)}
         plain, worked = opened["plain"], opened["worked"]
 
-        def counted(cal: wd.WorkCalendar) -> dict[str, datetime]:
-            due = wd.add(worked, "P2D", cal)
+        def counted(cal: workdays.WorkCalendar) -> dict[str, datetime]:
+            due = workdays.add(worked, "P2D", cal)
             return {
                 "plain": plain + 30 * DAY,
-                "plain/DURATION": wd.add(plain + 30 * DAY, "P2D", cal),
+                "plain/DURATION": workdays.add(plain + 30 * DAY, "P2D", cal),
                 "plain_breach/DURATION": plain + 40 * DAY,
                 "worked": due,
                 "worked/DURATION": due + 5 * DAY,
                 "worked_breach/DURATION": worked + 40 * DAY,
             }
 
-        async def same(cal: wd.WorkCalendar) -> None:
+        async def same(cal: workdays.WorkCalendar) -> None:
             found = await w.dues()
             for name, at in counted(cal).items():
                 assert abs(found[name] - at) < timedelta(seconds=2), (name, found[name], at)
@@ -460,7 +480,9 @@ def test_a_deadline_whose_parts_count_other_days() -> None:
         assert abs(found["plain"] - counted(cal)["plain"]) < timedelta(minutes=2)
         for name in ("plain", "worked"):
             days = "P2D" if name == "plain" else "P5D"
-            want = wd.add(found[name], days, cal) if name == "plain" else found[name] + 5 * DAY
+            want = (
+                workdays.add(found[name], days, cal) if name == "plain" else found[name] + 5 * DAY
+            )
             assert abs(found[f"{name}/DURATION"] - want) < timedelta(minutes=2), name
 
     asyncio.run(_with_case(raw, check))

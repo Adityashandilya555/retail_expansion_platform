@@ -2,19 +2,30 @@
 engine's own half (a failed start, its incident, the retry) is in test_cases_integration.py."""
 
 import asyncio
+import dataclasses
 import json
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from zm_api import attention, connections, hooks, one_value, reassign, tasks
+from zm_api import (
+    approval_requests,
+    attention,
+    connections,
+    hooks,
+    notifications,
+    one_value,
+    reassign,
+    tasks,
+)
 from zm_api.errors import Conflict, FormInvalid, NotFound
-from zm_api.operaton import OperatonClient
+from zm_api.operaton import OperatonClient, OperatonError
 
 WORKFLOW = {
     "flows": [
@@ -138,6 +149,13 @@ def ctx(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "_workflows", workflows)
     monkeypatch.setattr(tasks, "stuck_saves", no_stuck_saves)  # issue 446: tested below
+    monkeypatch.setattr(tasks, "refused_submissions", no_stuck_saves)  # issue 756: tested below
+
+    async def none_unheard(ctx: Any, *, engine_messages: bool) -> list[Any]:
+        return []
+
+    # issue 724: tested in test_waiting_cases_integration.py
+    monkeypatch.setattr(attention, "unheard_items", none_unheard)
     monkeypatch.setattr(tasks, "retry_commit", not_a_save)
 
     async def none_waiting(ctx: Any, instance_id: str | None = None) -> list[Any]:
@@ -205,6 +223,74 @@ def test_a_process_with_no_case_shows_to_the_owner_only(monkeypatch: pytest.Monk
     assert listed(c, owner=False) == []
 
 
+@pytest.fixture
+def no_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No approval is missing (issue 844): `test_missing_approvals_integration.py`."""
+
+    async def none(_ctx: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(approval_requests, "attention", none)
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 756: two cases stuck at one step are one notice; the engine's reason is in none."""
+    engine = Engine(
+        [
+            incident("i1", "legal-2", "create_vendor", "09:00", incidentMessage="token=abc"),
+            incident("i2", "legal-1", "create_vendor", "10:00"),
+            incident("i3", "main-1", "call_legal", "11:00"),
+            incident("i5", "legal-1", "loi", "12:00"),  # another step of the same name
+            incident("i4", "lost", "call_bd", "08:00"),  # no case is recorded: the owner's only
+        ]
+    )
+    c = ctx(engine, monkeypatch)
+    c.db.begin = c.db.connect
+    legal = {"businessKey": "MX-0001", "definitionKey": "zm_acme__launch__legal"}
+    monkeypatch.setitem(globals(), "INSTANCES", [*INSTANCES, {"id": "legal-1", **legal}])
+    monkeypatch.setattr(attention, "where", lambda *a: ("Legal", None if "call" in a[3] else "Go"))
+    sent: dict[str, dict[str, Any]] = {}
+
+    async def emit(_conn: Any, kind: str, case_id: Any, dedupe: str, **more: Any) -> bool:
+        new = dedupe not in sent
+        sent.setdefault(dedupe, {"kind": kind, **more["payload"]})
+        return new
+
+    monkeypatch.setattr(notifications, "emit", emit)
+    assert asyncio.run(attention.announce(c)) == Counter({attention.STUCK: 3})
+    assert asyncio.run(attention.announce(c)) == Counter()  # the same day: nothing new
+    day = datetime.now(UTC).date().isoformat()
+    where = "zm_acme__launch__legal/create_vendor"  # the engine's keys: two steps may share a name
+    at = json.dumps(["case_stuck", "incident", "launch", where, day])
+    assert sent[at]["cases"] == 2 and sent[at]["step"] == "Go"
+    assert "token" not in str(sent)
+    engine.incidents = []
+    assert asyncio.run(attention.announce(c)) == Counter()
+
+
+@pytest.mark.usefixtures("no_requests")
+@pytest.mark.parametrize(
+    ("instance", "activity", "stage", "step"),
+    [("legal-2", "join_x", "Legal", "A step of Legal"), ("main-1", "join_x", None, "A step")],
+)
+def test_a_notice_never_shows_the_engines_own_id(
+    monkeypatch: pytest.MonkeyPatch, instance: str, activity: str, stage: str | None, step: str
+) -> None:
+    c = ctx(Engine([incident("i1", instance, activity, "09:00")]), monkeypatch)
+    c.db.begin = c.db.connect
+    sent: list[dict[str, Any]] = []
+
+    async def emit(*_: Any, payload: dict[str, Any]) -> bool:
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr(notifications, "emit", emit)
+    asyncio.run(attention.announce(c))
+    assert sent == [{"kind": "incident", "stage": stage, "step": step, "cases": 1}]
+    assert [i.step for i in listed(c, owner=True)] == [activity]  # the list still says where
+
+
 def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     many = [incident(f"i{n}", "main-1", "call_legal", "08:00") for n in range(201)]
     assert len(listed(ctx(Engine(many), monkeypatch), owner=True)) == 201
@@ -218,6 +304,9 @@ def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> Non
         ("bd_task_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("bd_task__appr_bd_L2_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("start", "zm_acme__launch__legal__cleanup", ("Legal", "Cleanup")),
+        ("bd_task__unmet", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("unmet_legal", "zm_acme__launch", ("Legal", None)),
+        ("unmet_gone", "zm_acme__launch", (None, "unmet_gone")),
         ("join_x", "zm_acme__launch__legal", ("Legal", "join_x")),
         ("join_x", "", (None, "join_x")),
     ],
@@ -299,6 +388,45 @@ def test_a_stuck_save_is_listed_with_the_incidents_for_both_audiences(
     quiet = ctx(Engine([]), monkeypatch)
     monkeypatch.setattr(tasks, "stuck_saves", stuck_saves)
     assert [i.kind for i in listed(quiet, owner=False)] == ["unsaved"]
+
+
+def test_a_refused_submission_is_listed_with_the_engines_words_for_the_owner_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 756."""
+    c = ctx(Engine([]), monkeypatch)
+    sent = dataclasses.replace(stuck("08:30"), last_error=f"{tasks.REFUSED}no way out of 'gw' 42")
+
+    async def refused(ctx: Any) -> list[tasks.Unsaved]:
+        return [sent]
+
+    monkeypatch.setattr(tasks, "refused_submissions", refused)
+    (admin,), (owner,) = listed(c, owner=False), listed(c, owner=True)
+    assert (admin.id, admin.kind, admin.stage) == (str(sent.id), "refused", "BD")
+    assert admin.message == attention.REFUSED and owner.message == "no way out of 'gw' 42"
+
+
+def _engine_says(status: int, kind: str | None, message: str = "", code: int = 0) -> OperatonError:
+    e = OperatonError("complete", status, kind)
+    e.upstream_message, e.upstream_code = message, code
+    return e
+
+
+@pytest.mark.parametrize(
+    ("e", "theirs"),
+    [
+        (_engine_says(500, "RestException", "No outgoing sequence flow"), False),
+        (_engine_says(400, "RestException", "a value it can't read"), True),
+        (_engine_says(500, "TaskAlreadyClaimedException"), True),
+        (_engine_says(500, "RestException", "a lost lock", code=1), True),
+        (_engine_says(500, "RestException", "task with id 't' is suspended."), True),
+        (_engine_says(502, None), True),  # no clear answer: the reconciler finds out
+        (NotFound("gone"), True),
+    ],
+)
+def test_only_a_refusal_the_sender_can_not_mend_needs_attention(e: Any, theirs: bool) -> None:
+    assert tasks.not_theirs(e) is not theirs
+    assert tasks._refusal(e).startswith(tasks.REFUSED) is not theirs
 
 
 def test_retry_saves_a_stuck_save_without_asking_the_engine(

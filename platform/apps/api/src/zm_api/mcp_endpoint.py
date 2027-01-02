@@ -39,6 +39,7 @@ from zm_api import (
     releases,
     settings,
     templates,
+    visitor,
 )
 from zm_api.agent import tools
 from zm_api.auth import RateLimit
@@ -381,7 +382,7 @@ class Endpoint:
         scheme, _, raw = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not raw:
             raise self._unauthorized(self.ASK)
-        if not self.ip_limit.allow(request.client.host if request.client else "-"):
+        if not self.ip_limit.allow(visitor.address(request)):
             raise TooManyRequests(retry_after=60)
         who = await self.sign_in(request, raw.strip())
         if who is None:

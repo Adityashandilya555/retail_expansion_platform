@@ -37,8 +37,12 @@ from zm_api import (
     case_controls,
     cases,
     endings,
+    handovers,
     hooks,
+    more_time,
+    reassign,
     releases,
+    scope,
     start_rules,
     tasks,
     uniques,
@@ -63,7 +67,9 @@ DORMANT = timedelta(days=3000)
 out (`zm_worker.working_days`)."""
 PARKED = timedelta(hours=1)
 SWEEP = 200
-"""Cases one automatic pass archives at most."""
+"""Cases of a flow one automatic pass archives at most."""
+GIVE_UP = 3
+"""Engine errors in a row after which an automatic pass stops: the engine is away (issue 801)."""
 
 
 # --- who may (pure) ------------------------------------------------------------------------------
@@ -334,9 +340,15 @@ async def restore_case(
     """Bring the case back as it was, if `by` may as it is now (None: the system). A failure after
     it was woken pauses it again."""
     woken: tasks.Case | None = None
-    await _write_down(ctx, code)
+    found = await _write_down(ctx, code)
     try:
-        async with uniques.said(ctx, by, (), "/code"), ctx.db.begin() as conn:
+        # nobody hands a step on while its due date is written (issue 858); this lock first, as
+        # more_time, and let go before what a failure does, which asks for a connection again
+        async with (
+            uniques.said(ctx, by, (), "/code"),
+            reassign.moving(ctx, found.id) as held,
+            handovers.on(ctx, held).db.begin() as conn,
+        ):
             case = await endings.locked(conn, code)
             if case.archived_at is None:
                 raise Conflict("The case isn't archived")
@@ -423,10 +435,13 @@ async def _moves(
     assert (archived := case.archived_at) is not None
     workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
     real = dated(workflow)
+    extended = await more_time.owned(more_time.within(ctx, conn), conn, case.id)
     jobs: dict[str, datetime] = {}
     anew: list[str] = []
     fixed: dict[str, datetime] = {}
     for j in await _timers(ctx, case.code):
+        if j["id"] in extended:  # issue 720: `_wake` sets those
+            continue
         timer = await _definition(ctx, j)
         if str(timer.get("jobConfiguration") or "").startswith("DATE: "):
             # a wait until a date, or a deadline counted from one; as written down, in case an
@@ -448,6 +463,7 @@ async def _moves(
         t["id"]: due
         for t in await _tasks(ctx, case.code)
         if t["taskDefinitionKey"] not in real
+        and t["id"] not in extended
         and (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
     }
     return jobs, dues, anew, fixed
@@ -477,18 +493,27 @@ async def _wake(
         await _set_job(ctx, job, due)
     for job in anew:
         await engine.recalculate_due(job)
+    here = more_time.within(ctx, conn)
+    await more_time.settle(here, case)
     if held and not dues:
         return
+    if held:  # issue 720: those of an agreed date too
+        extended = await more_time.owned(here, conn, case.id)
+        for j in await _timers(ctx, case.code):
+            if j["id"] in extended and time_of(j["dueDate"]) < now + PARKED:
+                await _set_job(ctx, j["id"], now + PARKED)
     await case_controls.activate_case(engine, main, instances)
     for task, due in dues.items():
         await engine.set_task_due(task, due)
+    await more_time.settle(here, case, timers=not held)  # a suspended task took no due date
     if held:
         await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
         for job, due in jobs.items():
             await _set_job(ctx, job, due)
+        await more_time.settle(here, case)
 
 
-async def _write_down(ctx: ClientContext, code: str) -> None:
+async def _write_down(ctx: ClientContext, code: str) -> tasks.Case:
     """Where each date the restore moves starts from, saved before the first one moves: a date the
     archive couldn't write down (a timer made or first set since) is read from the engine only
     once, or a restore tried again would move it twice. A transaction of its own, over before the
@@ -496,7 +521,7 @@ async def _write_down(ctx: ClientContext, code: str) -> None:
     async with ctx.db.begin() as conn:
         case, state = await endings.locked(conn, code), await _state(conn, code)
         if case.archived_at is None or state is None:
-            return
+            return case
         now = datetime.now(UTC)
         jobs, dues, _, fixed = await _moves(ctx, conn, case, state, now)
         away = max(now - case.archived_at, timedelta(0))
@@ -511,6 +536,7 @@ async def _write_down(ctx: ClientContext, code: str) -> None:
             ),
             {"s": {**state, **starts}, "c": case.id},
         )
+    return case
 
 
 async def _state(conn: AsyncConnection, code: str) -> Mapping[str, Any] | None:
@@ -544,9 +570,10 @@ async def _set_job(ctx: ClientContext, job: str, due: datetime) -> None:
 
 async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
     """Archive the cases of each flow with `after_days` that ended that long ago (the worker's
-    pass); counted again from a restore, so a case brought back stays that long."""
+    pass); counted again from a restore, so a case brought back stays that long. One that fails is
+    tried again next pass and the others go on, until `GIVE_UP` fail with none archived between."""
     now = now or datetime.now(UTC)
-    done = 0
+    done = failed = 0
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
     if live is None:
@@ -561,12 +588,17 @@ async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
         for code in ripe[:SWEEP]:
             try:
                 await archive_case(ctx, code, f"Ended more than {days} days ago", by=None)
-                done += 1
+                done, failed = done + 1, 0
             except (Conflict, Forbidden, NotFound):
                 continue  # reopened, corrected, archived or deleted meanwhile
             except ApiError:
-                _log.exception("archive: couldn't archive a case by itself; tried again next pass")
-                return done
+                _log.exception(
+                    "archive: couldn't archive %s by itself; tried again next pass", code
+                )
+                failed += 1
+                # shortcut: GIVE_UP old cases that always fail hold up the rest, skip them if seen
+                if failed == GIVE_UP:
+                    return done
     return done
 
 
@@ -693,12 +725,21 @@ async def listed(
     out = []
     async with ctx.db.connect() as conn:
         found = await records(conn, [r.code for r in rows])
+        whens = {
+            case.id: when
+            for case, rules in (theirs[r.code] for r in rows)
+            if (when := control(rules, case.flow_key, "restore").get("when"))
+        }
+        latest = (
+            await cases._latest_values(conn, whens, scope._reads(list(whens.values())))
+            if whens
+            else {}
+        )
         for r in rows:
             (case, rules), record = theirs[r.code], found.get(r.code)
             if record is None:  # restored meanwhile
                 continue
-            rule = control(rules, r.flow, "restore")
-            values = await uniques._current(conn, case.id) if rule.get("when") else {}
+            values = latest.get(case.id, {})
             out.append(
                 ArchivedOut(
                     code=r.code,

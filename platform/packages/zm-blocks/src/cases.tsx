@@ -93,19 +93,53 @@ type Placed = { stages: StageOut[]; status: CaseRow["status"] };
 const lastRejected = (stages: StageOut[]): StageOut | undefined =>
   stages.filter((s) => s.state === "rejected").sort((a, b) => Date.parse(a.ended_at ?? "0") - Date.parse(b.ended_at ?? "0")).at(-1);
 
-/** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
- * with it), else the last one that ran (a skipped stage never ran). */
-export const currentStage = ({ stages, status }: Placed): StageOut | undefined =>
-  stages.find((s) => s.state === "open") ??
-  (status === "rejected" ? lastRejected(stages) : undefined) ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
+/** Where a case closed or withdrawn stopped (issue 731): the stage that closed it; when a person did, those running then;
+ * when none was, the last one that began. The stages it never reached are `closed` too, and never started. */
+function stoppedIn(stages: StageOut[]): StageOut[] {
+  const cause = stages.filter((s) => s.ended_case);
+  if (cause.length > 0) return cause;
+  const begun = stages.filter((s) => s.started_at && s.state !== "skipped");
+  const cut = begun.filter((s) => s.state === "closed");
+  return cut.length > 0 ? cut : begun.sort((a, b) => Date.parse(a.started_at ?? "0") - Date.parse(b.started_at ?? "0")).slice(-1);
+}
+/** `closing`: ended, with its clean-up still to do. */
+const endedEarly = (status: Placed["status"]) => ["closed", "closing", "withdrawn"].includes(status);
 
-/** The stages the case is in: every open one (parallel lanes too), else its current stage (where
- * it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
+/** "At Legal", of a case that ended before its end "Stopped at Legal". */
+export const placeText = (flow: NonNullable<FlowOf>, status: CaseRow["status"], at: StageOut | undefined) =>
+  !at ? "Not started" : `${endedEarly(status) || status === "rejected" ? "Stopped at" : "At"} ${shortName(flow, at.key)}`;
+
+/** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
+ * with it), else, of a case closed or withdrawn, where it stopped (`stoppedIn`), else the last one that ran (a skipped
+ * stage never ran). Of several the first, or the first of `of`: a list of one department's stages names its own (issue 716). */
+export const currentStage = ({ stages, status }: Placed, of?: readonly string[]): StageOut | undefined => {
+  const stopped = endedEarly(status) ? stoppedIn(stages) : [];
+  return (
+    stages.find((s) => s.state === "open" && of?.includes(s.key)) ??
+    stages.find((s) => s.state === "open") ??
+    (status === "rejected" ? lastRejected(stages) : (stopped.find((s) => of?.includes(s.key)) ?? stopped[0])) ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped")
+  );
+};
+
+/** The stages the case is in: every open one (parallel lanes too), else those it stopped in, else its current stage
+ * (where it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
  * counts under both. */
 export function stagesOf(c: Placed): string[] {
   const open = c.stages.filter((s) => s.state === "open").map((s) => s.key);
-  return open.length > 0 ? open : [currentStage(c)?.key ?? ""];
+  if (open.length > 0) return open;
+  const stopped = endedEarly(c.status) ? stoppedIn(c.stages).map((s) => s.key) : [];
+  return stopped.length > 0 ? stopped : [currentStage(c)?.key ?? ""];
 }
+
+/** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,
+ * anything else by its text; null for no answer. */
+export function filterValue(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "object" && "id" in value && typeof value.id === "string") return value.id;
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : JSON.stringify(value);
+}
+/** A field's filter in the address. */
+export const filterParam = (key: string) => `f_${key}`;
 
 /** A value as text: Yes/No, a file's name, an em dash when empty. */
 export function display(value: unknown): string {
@@ -138,6 +172,10 @@ export function holderText(h: Holder): string {
   if (h.state === "taken") return h.name ?? "Unknown person";
   return h.group ? `${h.group} (not taken)` : "Not taken";
 }
+
+/** Who has a step of the team, or may take it. */
+export const heldBy = (t: { assignee_name?: string | null; offered_to?: string[] }) =>
+  t.assignee_name ?? (t.offered_to?.length ? `${t.offered_to.join(" or ")} (not taken)` : "Unassigned");
 
 /** A field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
  * form itself only comes to those who may start the flow. */
@@ -273,8 +311,8 @@ export const daysSince = (at: string, paused = 0) => Math.floor((Date.now() - Da
 export const overdueStage = (c: CaseRow, stage?: string): StageOut | undefined =>
   c.stages.find((s) => s.state === "open" && (!stage || s.key === stage) && !!s.due_at && Date.parse(s.due_at) < Date.now());
 
-/** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one. */
-export const ageStage = (c: CaseRow): StageOut | undefined => overdueStage(c) ?? currentStage(c);
+/** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one (of its `stages`). */
+export const ageStage = (c: CaseRow, of?: readonly string[]): StageOut | undefined => overdueStage(c) ?? currentStage(c, of);
 
 /** What a stage is called where room is short (a pill, a tab, a metric card). */
 export const shortName = (flow: Flow, key: string): string => {
@@ -289,23 +327,29 @@ export function CaseStatus({ c, flow }: { c: CaseRow; flow: Flow }) {
   return <StatusPill tone="warning">{`Overdue in ${shortName(flow, late.key)}`}</StatusPill>;
 }
 
-/** A case_table's `stages` scope: cases whose current stage is one of them (all without one). */
+/** A case_table's `stages` scope: cases in one of them (all without one), also when another stage is open beside it
+ * (issue 716), as the stage filter and stage_pipeline count them. */
 export const inTableScope = (c: CaseRow, stages: readonly string[] | undefined): boolean =>
-  !stages || stages.includes(currentStage(c)?.key ?? "");
+  !stages || stagesOf(c).some((key) => stages.includes(key));
 
-/** The `stages` of the page's case_table over `flow` (the table a picked tile filters), so a tile
- * counts exactly the rows the table shows once picked. */
+/** The blocks that list cases and keep what is picked in the address. A page's tables come first: a page with both keeps the
+ * links it had before its search kept anything (issue 734). */
+export const LISTS = ["case_table", "case_search"];
+/** The page's blocks that list cases, in that order. */
+export const listBlocks = (page: UiPage) => {
+  const placed = Object.values(page.regions ?? {}).flat();
+  return LISTS.flatMap((block) => placed.filter((ref) => ref.block === block));
+};
+
+/** The `stages` of the page's list over `flow` (the one a picked tile filters), so a tile
+ * counts exactly the rows the list shows once picked. */
 export const tableStages = (page: UiPage, ui: AppUi, flow: Flow): string[] | undefined => tableOf(page, ui, flow.key)?.stages;
 
-/** The props of the page's (first) case_table over the flow, or undefined without one. */
+/** The props of the page's (first) list over the flow, or undefined without one. */
 export function tableOf(page: UiPage, ui: AppUi, flowKey: string): { stages?: string[] } | undefined {
-  for (const placed of Object.values(page.regions ?? {})) {
-    for (const ref of placed) {
-      const props = (ref.props ?? {}) as { flow?: string; stages?: string[] };
-      if (ref.block === "case_table" && flowOf(ui, props.flow)?.key === flowKey) return props;
-    }
-  }
-  return undefined;
+  return listBlocks(page)
+    .map((ref) => (ref.props ?? {}) as { flow?: string; stages?: string[] })
+    .find((props) => flowOf(ui, props.flow)?.key === flowKey);
 }
 
 export const TILE_KINDS = ["open_cases", "in_stage", "awaiting_me", "overdue", "done"] as const;
@@ -337,6 +381,9 @@ export function useKpis(keys: readonly string[], view?: KpiView, cases = false) 
     placeholderData: (previous) => previous, // the tiles keep their numbers while a new view loads
   });
 }
+
+/** Whether KPI `key`'s answer isn't here yet: while another KPI is asked for, `useKpis` keeps the one before. */
+export const stillLoads = (kpis: ReturnType<typeof useKpis>, key: string): boolean => kpis.isPending || (kpis.isPlaceholderData && !kpis.data.some((k) => k.key === key));
 
 /** case_table's tab kinds (S3-36): the tile kinds plus `rejected` (issue 552) and `closed`, cases ended early. */
 export const TAB_KINDS = [...TILE_KINDS, "rejected", "closed"] as const;
@@ -468,11 +515,19 @@ export function Loading() {
   );
 }
 
+/** An open step that isn't there any more, or not this person's. */
+export const GONE = "This step is done or was given to someone else.";
+
+/** An empty status takes no room between its neighbours. It is there before it has something to say: a screen reader tells what changes
+ * in one it knows. */
+export const UNSEEN = { position: "absolute" } as const;
+
 /** The case once loaded (with what the flow calls a case), or its loading and error states. */
 export function WithCase({ ui, page, children }: { ui: AppUi; page: UiPage; children: (c: CaseDetail, label: string) => ReactNode }) {
   const found = useCase();
   const label = flowOf(ui, page.flow)?.case_label ?? "Case";
   if (found.isPending) return <Loading />;
-  if (found.isError) return <Failed message={`Couldn't load this ${label.toLowerCase()}.`} onRetry={() => void found.refetch()} />;
+  // not when only reading it again failed: a form may be open on it
+  if (!found.data) return <Failed message={`Couldn't load this ${label.toLowerCase()}.`} onRetry={() => void found.refetch()} />;
   return children(found.data, label);
 }

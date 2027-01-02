@@ -70,6 +70,28 @@ test("a picked tile keeps the table's own `stages`, and the strip counts within 
   expect(codes()).toEqual(["MX-0001"]);
 });
 
+test("issue 716: a department's numbers count a site that is open in another department's stage too", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have three sites");
+  const both = { ...first, stages: first.stages.map((s) => (s.key === "design" ? { ...s, state: "open" as const } : s)) }; // in Legal as well
+  const page = legalPage([{ kind: "in_stage", stage: "design" }, { kind: "awaiting_me" }], { stages: ["design"] });
+  drawPage(page, { path: "/app/legal?kpi=awaiting_me", routes: { "GET /app/cases": () => [{ ...both, my_tasks: 1 }] } });
+  await shows("1", /^In Design/);
+  await shows("1", /^Awaiting me/);
+  expect(codes()).toEqual(["MX-0001"]);
+});
+
+test("issue 716: what a card opens names the page's own stage of a site that is in two", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have three sites");
+  const both = { ...first, stages: first.stages.map((s) => (s.key === "design" ? { ...s, state: "open" as const } : s)) }; // in Legal as well
+  const strip = { block: "kpi_strip", props: { tiles: [{ kind: "in_stage", stage: "design" }, { kind: "awaiting_me" }], view: "cards" } };
+  drawPage({ key: "design", layout: "standard", regions: { hero: [strip], main: [{ block: "case_table", props: { stages: ["design"] } }] } }, { routes: { "GET /app/cases": () => [both] } });
+  await userEvent.setup().click(await screen.findByRole("button", { name: /^In Design/ }));
+  const dialog = await screen.findByRole("dialog", { name: "In Design" });
+  expect(await within(dialog).findByText("MX-0001 · Design")).toBeDefined();
+});
+
 /** Every kind over sites in every state: one completed, one with Legal late beside a reopened BD. */
 function everyKindCases() {
   const [first, , third] = sampleCases;
@@ -459,6 +481,18 @@ test("issue 459: figures the user may not see leave no gap, and no title over no
   cleanup();
   drawPage(titled(hidden), { routes: { ...routes, "GET /app/kpis": () => [] } });
   await waitFor(() => expect(screen.queryByRole("heading", { name: "Pipeline" })).toBeNull());
+});
+
+test("issue 731: a card says one open site, and draws no hourglass for days without a target", async () => {
+  const [one] = sampleCases;
+  const days = { ...kpiValues[1], key: "to_open", label: "Days to open", value: 101 };
+  drawPage(legalPage([{ kind: "in_stage", stage: "legal", card: "cases_qualified" }, { kind: "kpi", kpi: "to_open", card: "days_in_stage" }]), { path: "/app/legal", routes: { ...routes, "GET /app/cases": () => [one], "GET /app/kpis": () => [days] } });
+  await waitFor(() => expect(document.querySelectorAll(".zm-kpi")).toHaveLength(2), { timeout: 10_000 }); // loaded on first use
+  await shows("Of 1 open site", /^In Legal/);
+  await waitFor(() => expect(document.body.textContent).not.toContain("1 open sites"));
+  const card = [...document.querySelectorAll(".zm-kpi")].find((k) => k.textContent?.includes("Days to open"));
+  expect(card?.textContent).toContain("101");
+  expect(card?.querySelector(".k-art svg")).toBeNull();
 });
 
 test("v4: a tile's `card` draws it with the figures it has, still filters, and falls back to the plain card without them", async () => {

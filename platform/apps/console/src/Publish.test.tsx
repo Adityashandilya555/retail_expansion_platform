@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
@@ -195,6 +195,63 @@ test("issue 531: with no engine check, Publish asks why, then sends the reason",
   await expectNoAxeViolations();
   await user.click(publish);
   await waitFor(() => expect(posted).toEqual([{ move_running: true }, { move_running: true, without_sandbox: "Launch is today" }]));
+});
+
+const missed = (over: Record<string, unknown> = {}) => ({ key: "approval:legal:check_ok", approval: "Agreement check: Legal L3 approval", step: "Agreement check", sites: ["MX-0001", "MX-0002"], imported: false, choice: "ask", ...over });
+
+/** `publishing` with sites that miss approvals; `refuse`: the first Publish is refused, as for a draft that changed since. */
+function publishingMissed(asks: unknown, refuse = false) {
+  const posted = publishing(overview);
+  const fetched = globalThis.fetch as unknown as (r: Request) => Promise<Response>;
+  let asked = 0;
+  let refused = !refuse;
+  vi.stubGlobal("fetch", vi.fn(async (r: Request) => {
+    if (r.url.endsWith("/publish/missing-approvals")) return asks === null ? json({ title: "x", status: 503, detail: "x" }, 503) : json({ draft_sha256: `sha${++asked}`, asks });
+    const answer = await fetched(r);
+    if (r.method !== "POST" || refused) return answer;
+    refused = true;
+    return json({ title: "Conflict", status: 409, detail: "The draft has changed since: look at it again" }, 409);
+  }));
+  return posted;
+}
+
+test("issue 844: Publish asks what happens to sites that miss an added approval, and sends the answers", async () => {
+  const posted = publishingMissed([missed(), missed({ key: "approval:bd:site_ok:imported", approval: "Site visit: BD L2 approval", step: "Site visit", sites: ["MX-0003"], imported: true, choice: "keep" })], true);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const first = await within(dialog).findByRole("radiogroup", { name: "2 sites already passed Agreement check. Ask them for the new approval?" });
+  const second = within(dialog).getByRole("radiogroup", { name: "1 site already passed Site visit before the import. Ask it for the new approval?" });
+  expect(within(dialog).getByText("Agreement check: Legal L3 approval: MX-0001, MX-0002")).toBeDefined();
+  expect(within(first).getByRole("radio", { name: "Ask them" })).toHaveProperty("checked", true);
+  expect(within(second).getByRole("radio", { name: "Only from now on" })).toHaveProperty("checked", true);
+  expect(within(first).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["ask", "keep", "leave", "reopen"]);
+  await expectNoAxeViolations();
+  const user = userEvent.setup();
+  await user.click(within(first).getByRole("radio", { name: "Leave them on the old release" }));
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  await user.click(publish);
+  // the draft changed meanwhile: it says so, looks again, and keeps what was chosen
+  expect(await within(dialog).findByText("The draft has changed since: look at it again")).toBeDefined();
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  await user.click(publish);
+  const changed = { "approval:legal:check_ok": "leave", "approval:bd:site_ok:imported": "keep" };
+  await waitFor(() => expect(posted).toEqual([{ move_running: true, changed, draft_sha256: "sha1" }, { move_running: true, changed, draft_sha256: "sha2" }]));
+});
+
+test("issue 844: with the running sites left where they are nothing is asked; unchecked, Publish says what happens", async () => {
+  const posted = publishingMissed([missed()]);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  await within(dialog).findByRole("radiogroup");
+  const user = userEvent.setup();
+  await user.click(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" }));
+  expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  await user.click(publish);
+  await waitFor(() => expect(posted).toEqual([{ move_running: false }]));
+  cleanup();
+  publishingMissed(null);
+  expect(await screen.findByText(/Couldn't check which running sites miss an approval.*except for steps done before an import/)).toBeDefined();
 });
 
 test("issue 333: the note without a count, and no box before the first release", () => {

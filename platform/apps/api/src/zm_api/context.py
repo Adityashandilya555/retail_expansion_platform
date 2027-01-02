@@ -29,19 +29,20 @@ from uuid import UUID
 
 import jwt
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import URL, make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy import URL, make_url, text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from zm_api import secrets, settings
+from zm_api import db_tls, secrets, settings
 from zm_api.errors import Forbidden, ServiceUnavailable, Unauthorized, UnprocessableContent
 from zm_api.logs import client as client_var
 from zm_api.operaton import OperatonClient
-from zm_api.registry import Client, get_client
+from zm_api.registry import Client, get_client, is_slug
 from zm_api.storage import Storage
 from zm_api.templates import TemplateRow
 
 SERVICE_ACCOUNT = "zm-service"  # ZM_ADMIN_USER_ID on every client's Operaton (#25)
 VAULT_POOL = 5  # connections per client vault engine, in each API process
+POOL_WAIT = 5  # seconds a request waits for one of them; then 503 (`errors._busy`, #749)
 PAUSED = "This workspace is paused. Ask your administrator."
 """A revoked client (an unpaid bill): sign-in and every request say so, nothing else."""
 PREVIEW = "preview"
@@ -208,7 +209,7 @@ def _storage(row: Client, sealed: dict[str, Any]) -> Storage | None:
 
 
 def open_context(row: Client, **pool: Any) -> ClientContext:
-    """A client's own vault engine (`pool`: create_async_engine's pool options) and Operaton
+    """A client's own vault engine (`pool`: its pool options) and Operaton
     client, from its registry row; 503 without its secrets or Operaton URL. The caller closes
     them (`aclose`)."""
     if not row.operaton_url or not row.secrets:
@@ -216,7 +217,7 @@ def open_context(row: Client, **pool: Any) -> ClientContext:
     sealed = secrets.unseal(row.secrets)
     return ClientContext(
         client=row,
-        db=create_async_engine(_asyncpg(sealed["zm_api_dsn"]), **pool),
+        db=db_tls.engine(_asyncpg(sealed["zm_api_dsn"]), **pool),
         operaton=OperatonClient(
             row.operaton_url,
             auth=(SERVICE_ACCOUNT, sealed["service_account_password"]),
@@ -228,7 +229,8 @@ def open_context(row: Client, **pool: Any) -> ClientContext:
 
 
 class Resolver:
-    """Slug (or workspace code) → ClientContext. Registry rows are cached for `ttl` seconds; each
+    """Slug (or workspace code) → ClientContext. Registry rows, and names no client has, are cached
+    for `ttl` seconds, `max_rows` of them at most (issue 677: the least recently used goes); each
     client's engine and Operaton client are built lazily, rebuilt when the row's resources change,
     and closed when evicted. Registry queries run outside the lock with a timeout, so a slow
     control-plane database answers 503 instead of holding up every other client."""
@@ -239,12 +241,13 @@ class Resolver:
         *,
         ttl: float = 60.0,
         max_clients: int = 32,
+        max_rows: int = 1024,
         lookup_timeout: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lookup, self._ttl, self._max, self._clock = lookup, ttl, max_clients, clock
-        self._lookup_timeout = lookup_timeout
-        self._rows: dict[str, tuple[float, Client | None]] = {}
+        self._lookup_timeout, self._max_rows = lookup_timeout, max_rows
+        self._rows: OrderedDict[str, tuple[float, Client | None]] = OrderedDict()
         self._live: OrderedDict[str, ClientContext] = OrderedDict()
         # shortcut: one lock for all clients' resources; per-slug locks if it shows up in latency
         self._lock = asyncio.Lock()
@@ -256,13 +259,22 @@ class Resolver:
         except TimeoutError:
             raise ServiceUnavailable("The workspace registry isn't answering") from None
 
+    def _remember(self, slug: str, row: Client | None) -> None:
+        self._rows[slug] = (self._clock(), row)
+        self._rows.move_to_end(slug)
+        while len(self._rows) > self._max_rows:
+            self._rows.popitem(last=False)
+
     async def resolve(self, slug: str) -> ClientContext | None:
+        if not is_slug(slug):
+            return None
         cached = self._rows.get(slug)
         if cached is not None and self._clock() - cached[0] < self._ttl:
             row = cached[1]
+            self._rows.move_to_end(slug)
         else:
             row = await self._query(self._lookup(slug))
-            self._rows[slug] = (self._clock(), row)
+            self._remember(slug, row)
         return None if row is None else await self.context(row)
 
     def forget(self, slug: str) -> None:
@@ -273,7 +285,7 @@ class Resolver:
         """The client row for a workspace code (sign-in); always asks the registry."""
         row = await self._query(self._lookup.by_code(workspace_code))  # type: ignore[union-attr]
         if row is not None:
-            self._rows[row.slug] = (self._clock(), row)
+            self._remember(row.slug, row)
         return row
 
     async def context(self, row: Client) -> ClientContext:
@@ -292,7 +304,9 @@ class Resolver:
                 return ctx
             if ctx is not None:
                 await self._live.pop(slug).aclose()
-            ctx = self._live[slug] = open_context(row, pool_size=VAULT_POOL, max_overflow=0)
+            ctx = self._live[slug] = open_context(
+                row, pool_size=VAULT_POOL, max_overflow=0, pool_timeout=POOL_WAIT
+            )
             # shortcut: closing on eviction or a resource change can cut off a request still using
             # the old resources; fine while max_clients is far above the client count, refcount
             # them if not.
@@ -319,7 +333,7 @@ class PlatformRegistry:
 
     def engine(self) -> AsyncEngine:
         if self._engine is None:
-            self._engine = create_async_engine(settings.platform_database_url(), pool_size=5)
+            self._engine = db_tls.engine(settings.platform_database_url(), pool_size=5)
         return self._engine
 
     async def __call__(self, slug: str) -> Client | None:
@@ -360,8 +374,33 @@ def _claims(request: Request, kind: str) -> dict[str, Any]:
     return claims
 
 
+async def owner_active(platform: PlatformRegistry, owner_id: UUID) -> bool:
+    """Whether the owner may still use the console, read on every request: a suspension counts at
+    once (issue 679). The connection is back in the pool before the route runs."""
+    async with platform.engine().connect() as conn:
+        found = await conn.execute(
+            text("select 1 from platform.owners where id = :id and status = 'active'"),
+            {"id": owner_id},
+        )
+        return found.first() is not None
+
+
+async def _owner(request: Request, claims: dict[str, Any]) -> UUID:
+    """The active owner a token belongs to, or 401."""
+    try:
+        owner_id = UUID(claims["sub"])
+    except ValueError:
+        raise Unauthorized() from None
+    if not await owner_active(request.app.state.platform, owner_id):
+        raise Unauthorized()
+    return owner_id
+
+
 async def client_context(request: Request) -> ClientContext:
-    slug = _claims(request, "client").get("client")
+    claims = _claims(request, "client")
+    if claims["kind"] == "preview":  # it ends with the owner who opened it
+        await _owner(request, claims)
+    slug = claims.get("client")
     if not isinstance(slug, str):
         raise Unauthorized()
     resolver: Resolver = request.app.state.resolver
@@ -484,11 +523,8 @@ def _studio(request: Request, default: Preview) -> Preview:
     return replace(found, seed=int(seed), live=release == "live")
 
 
-def owner_context(request: Request) -> OwnerContext:
-    try:
-        return OwnerContext(owner_id=UUID(_claims(request, "owner")["sub"]))
-    except ValueError:
-        raise Unauthorized() from None
+async def owner_context(request: Request) -> OwnerContext:
+    return OwnerContext(owner_id=await _owner(request, _claims(request, "owner")))
 
 
 ClientCtx = Annotated[ClientContext, Depends(client_context)]

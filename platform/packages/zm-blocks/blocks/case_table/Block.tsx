@@ -1,8 +1,10 @@
-import { Chip, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
+import { Chip, Group, MultiSelect, ScrollArea, SegmentedControl, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useNavigate } from "react-router";
 import {
+  filterParam,
+  filterValue,
   CaseCode,
   ageStage,
   CaseStatus,
@@ -26,6 +28,7 @@ import {
   shortName,
   stagesOf,
   startFieldText,
+  stillLoads,
   tileKey,
   businessStatuses,
   tileOf,
@@ -35,33 +38,53 @@ import {
   type CaseRow,
   type Tab,
 } from "../../src/cases";
+import { prefixOf, usePicks, type Picks } from "../../src/address";
+import { useKept, WORDS } from "../../src/kept";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
 // the cards view (S3-40) loads only when a page asks for it
 const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
 
-/** `props` as manifest.v6.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
- * `filters`, v4 no `status_of`, v5 no `case_priority` column; the renderer has already validated them). */
+type View = "table" | "cards";
+const VIEWS: Record<View, string> = { cards: "Cards", table: "Table" };
+
+/** What the person picked last for a list, on this browser. Storage a browser refuses only forgets it. */
+const keptView = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+function useChosenView(key: string): [string | null, (view: string) => void] {
+  const [now, setNow] = useState<{ key: string; view: string } | null>(null); // by its key: one page's list may be drawn as the next one's
+  return [
+    now?.key === key ? now.view : keptView(key),
+    (view) => {
+      setNow({ key, view });
+      try {
+        localStorage.setItem(key, view);
+      } catch {
+        // for this visit only
+      }
+    },
+  ];
+}
+
+/** `props` as manifest.v7.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
+ * `filters`, v4 no `status_of`, v5 no `case_priority` column, v6 no `views`; the renderer has already validated them). */
 type Props = {
   flow?: string;
   columns?: string[];
   stages?: string[];
   tabs?: Tab[];
-  view?: "table" | "cards";
+  view?: View;
+  views?: View[];
   subtitle_fields?: string[];
   filters?: string[];
   status_of?: string;
 };
-
-/** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,
- * anything else by its text; null for no answer. */
-function filterValue(value: unknown): string | null {
-  if (value === null || value === undefined || value === "") return null;
-  if (typeof value === "object" && "id" in value && typeof value.id === "string") return value.id;
-  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : JSON.stringify(value);
-}
-const filterParam = (key: string) => `f_${key}`;
 
 /** The filters of the `holders` column (issue 460): `?department=<key>` and `?holder=<user id>`, or `none` for a step
  * nobody has taken. Both read the same step: Design and Not taken lists the cases with an untaken Design step. */
@@ -106,21 +129,28 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * brings the Department and Held by filters. A flow with a `priority` (issue 558) marks its urgent, high and low cases
  * and gets a Priority filter (`?priority=`). A field the user may not see reads "Hidden": the API never sent its
  * values, so nothing here can match, order or count by them. */
-export function CaseTable({ props, ui }: BlockProps) {
+export function CaseTable({ props, ui, page }: BlockProps) {
   const {
     flow: flowKey,
     columns: chosen,
     stages: only,
     tabs = DEFAULT_TABS,
-    view = "table",
+    views = [],
+    view: first = views[0] ?? "table",
     subtitle_fields: subtitleFields = [],
     filters = [],
     status_of: statusOf,
   } = props as Props;
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const [search, setSearch] = useState("");
+  const picks = usePicks();
+  const own = prefixOf(page, ui, props); // this list's names, another list on the page has others (issue 750)
+  const params = picks.of(own);
+  // issue 731: the person's own choice, where the page offers one; on this browser, for this list
+  const [chose, choose] = useChosenView(`zm:list-view:${page.key}:${own}${flow?.key ?? ""}`);
+  const view = views.find((v) => v === chose) ?? first;
+  const change = (edit: (p: Picks) => void) => picks.change([{ list: own, edit }]);
+  const [{ words: search }, setKept, keep] = useKept(own, WORDS); // `?q=`, so Back from a case has it (issue 750)
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
   const all = cases.data?.rows ?? [];
   // issue 558: a flow whose cases have a priority; by default its column shows once one isn't normal, as in the inbox
@@ -140,7 +170,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   const tile = tileOf(params.get("kpi"));
   // a KPI the user may not see, one in days or one of another flow filters nothing
   const kpi = asked && kpis.data?.find((k) => k.key === asked.kpi && k.cases && (!k.flow || k.flow === flow.key));
-  const finding = !!asked && kpis.isPending;
+  const finding = !!asked && stillLoads(kpis, asked.kpi);
   const byTile = !!tile || !!kpi || finding;
   const term = search.trim().toLowerCase();
   // the flow's business statuses (S3-33): one Select option each; the API filters by the chosen one
@@ -220,14 +250,10 @@ export function CaseTable({ props, ui }: BlockProps) {
   const byName = (options: Map<string, string>) =>
     [...options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }));
   const pick = (param: string) => (value: string | null) =>
-    setParams(
-      (p) => {
-        if (value) p.set(param, value);
-        else p.delete(param);
-        return p;
-      },
-      { replace: true },
-    );
+    change((p) => {
+      if (value) p.set(param, value);
+      else p.delete(param);
+    });
   // the fields the search looks in, besides the code and the title: those the page shows, and the flow's unique fields
   // (issue 481) shown or not. The API leaves out the ones hidden from the user
   const unique = (flow.unique_fields ?? []).map((f) => f.key);
@@ -247,39 +273,31 @@ export function CaseTable({ props, ui }: BlockProps) {
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
   );
   const pickTab = (key: string | null) =>
-    setParams(
-      (p) => {
-        // a tab takes over from a picked tile, and starts with every stage
-        p.delete("kpi");
-        p.delete("stage");
-        if (key && tabs[0] && key !== tileKey(tabs[0])) p.set("tab", key);
-        else p.delete("tab");
-        return p;
-      },
-      { replace: true },
-    );
+    change((p) => {
+      // a tab takes over from a picked tile, and starts with every stage
+      p.delete("kpi");
+      p.delete("stage");
+      if (key && tabs[0] && key !== tileKey(tabs[0])) p.set("tab", key);
+      else p.delete("tab");
+    });
   const pickStages = (keys: string[]) =>
-    setParams(
-      (p) => {
-        p.delete("stage");
-        p.delete("kpi"); // the stage filter takes over from a picked tile
-        for (const key of keys) p.append("stage", key);
-        return p;
-      },
-      { replace: true },
-    );
+    change((p) => {
+      p.delete("stage");
+      p.delete("kpi"); // the stage filter takes over from a picked tile
+      for (const key of keys) p.append("stage", key);
+    });
 
-  /** Whole days in the stage the case is overdue in, else in its current stage. */
+  /** Whole days in the stage the case is overdue in, else in its current stage (of this table's). */
   const daysIn = (c: CaseRow): number | null => {
-    const s = ageStage(c);
+    const s = ageStage(c, only);
     return s?.started_at ? daysSince(s.started_at, s.paused_seconds) : null;
   };
   /** "+ 10 paused" under the days: what they leave out (issue 521). */
   const onHold = (c: CaseRow) => {
-    const days = Math.floor((ageStage(c)?.paused_seconds ?? 0) / 86_400);
+    const days = Math.floor((ageStage(c, only)?.paused_seconds ?? 0) / 86_400);
     return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
   };
-  const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
+  const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c, only)?.key);
   // issue 558: a case is marked whatever the columns: in its own, else beside the status, the code, the title or the first
   const marked = [priority, "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
   const ownerName = all.flatMap((c) => c.statuses ?? []).find((s) => s.department === statusOf)?.name;
@@ -291,7 +309,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       header: "Stage",
       render: (c) => (
         <Stack gap={2} miw={160}>
-          <Text size="sm">{currentStage(c)?.name ?? "—"}</Text>
+          <Text size="sm">{currentStage(c, only)?.name ?? "—"}</Text>
           <StageTracker compact stages={trackerStages(c.stages)} label={`${c.code} stages`} />
         </Stack>
       ),
@@ -381,6 +399,7 @@ export function CaseTable({ props, ui }: BlockProps) {
           <CaseCards
             rows={rows}
             flow={flow}
+            stages={only}
             subtitleFields={subtitleFields}
             columns={rated && known[priority] && !columns.includes(priority) ? [...shown, known[priority]] : shown}
             details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && x.key !== priority && !subtitleFields.includes(x.key)) : []}
@@ -388,6 +407,7 @@ export function CaseTable({ props, ui }: BlockProps) {
             error={error}
             onRetry={retry}
             emptyText={emptyText}
+            onLeave={keep}
           />
         </Suspense>
       ) : (
@@ -396,7 +416,10 @@ export function CaseTable({ props, ui }: BlockProps) {
           columns={withMark}
           rows={rows}
           rowKey={(c) => c.code}
-          onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}
+          onRowClick={(c) => {
+            keep();
+            void navigate(`/app/cases/${encodeURIComponent(c.code)}`);
+          }}
           loading={loading}
           error={error}
           onRetry={retry}
@@ -538,9 +561,13 @@ export function CaseTable({ props, ui }: BlockProps) {
               aria-label={`Search ${plural}`}
               placeholder={searched.length > 0 ? "Search by code, name or details" : "Search by code or name"}
               value={search}
-              onChange={(e) => setSearch(e.currentTarget.value)}
+              onChange={(e) => {
+                const words = e.currentTarget.value;
+                setKept((s) => ({ ...s, words }));
+              }}
               w={240}
             />
+            {views.length > 1 && <SegmentedControl aria-label={`Show the ${plural} as`} size="sm" data={views.map((v) => ({ value: v, label: VIEWS[v] }))} value={view} onChange={choose} />}
             <StartCase flow={flow} />
           </Group>
         </Group>

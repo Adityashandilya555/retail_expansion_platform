@@ -21,7 +21,7 @@ from zm_api.errors import NotFound
 
 _COLUMNS = (
     "version, deployment_id, workflow, forms, ui, routing_vars, process_keys, blocks_used,"
-    " sha256, published_by, published_at, active"
+    " sha256, published_by, published_at, active, waits"
 )
 
 
@@ -39,6 +39,8 @@ class ReleaseRow:
     published_by: UUID | None
     published_at: datetime
     active: bool
+    waits: bool = False
+    """Its processes wait where a case lacks an approval (issue 844)."""
 
 
 def _row(mapping: Any) -> ReleaseRow:
@@ -127,11 +129,11 @@ async def insert_release(conn: AsyncConnection, values: dict[str, Any]) -> Relea
     result = await conn.execute(
         text(
             "insert into app.releases (version, deployment_id, workflow, forms, ui, routing_vars,"
-            " process_keys, blocks_used, sha256, published_by, active, last_change_id)"
+            " process_keys, blocks_used, sha256, published_by, active, waits, last_change_id)"
             " values (:version, :deployment_id, cast(:workflow as jsonb),"
             " cast(:forms as jsonb), cast(:ui as jsonb),"
             " cast(:routing_vars as jsonb), cast(:process_keys as jsonb),"
-            " cast(:blocks_used as jsonb), :sha256, :published_by, true,"
+            " cast(:blocks_used as jsonb), :sha256, :published_by, true, true,"
             f" (select max(id) from app.draft_changes)) returning {_COLUMNS}"
         ),
         {"version": version, **params},

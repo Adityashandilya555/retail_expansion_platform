@@ -52,6 +52,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/dropped-flows`]: () => json({ flows: [], targets: [], can_delete: false }),
     [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
     [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [], settings: [] }),
+    [`GET /owner/clients/${ID}/overwritten`]: () => json([]),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),
@@ -156,6 +157,20 @@ test("a wrong password shows a generic error", async () => {
   expect(await screen.findByText("Wrong email or password.")).toBeDefined();
 });
 
+test.each([
+  [429, "Too many attempts. Wait a few minutes and try again."],
+  [503, "Z-Matrix is busy. Try again in a moment."],
+])("a limited sign-in says to wait (%i)", async (status, said) => {
+  api({
+    "POST /owner/auth/login": () => problem(status),
+  });
+  renderAt("/login");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Email/), "someone@zm.demo");
+  await user.type(screen.getByLabelText(/Password/), "right{Enter}");
+  expect(await screen.findByText(said)).toBeDefined();
+});
+
 test("a refresh cookie signs the owner in silently", async () => {
   signedInApi({ "GET /owner/clients": () => json([]) });
   renderAt("/");
@@ -190,6 +205,26 @@ test("a stale token gets one refresh before the owner is sent to sign-in", async
   expect(await currentOwner()).toEqual(OWNER);
   fresh = "o2"; // o1 expired, and its timed refresh never landed
   expect(await currentOwner()).toEqual(OWNER);
+});
+
+test("a busy API doesn't sign the owner out: Retry on a reload, and the renewal is tried again (#749)", async () => {
+  let answer = () => problem(503);
+  signedInApi({ "POST /owner/auth/refresh": () => answer(), "GET /owner/clients": () => json([]) });
+  renderAt("/");
+  expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
+  answer = () => json(TOKEN);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("button", { name: "Account: Adi" })).toBeDefined();
+
+  vi.useFakeTimers();
+  const calls = api({ "POST /owner/auth/refresh": () => answer(), "GET /owner/me": () => problem(503) });
+  answer = () => problem(503);
+  await refresh();
+  await expect(currentOwner()).rejects.toThrow("503");
+  expect(signedIn()).toBe(true);
+  answer = () => json(TOKEN);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(calls.filter((c) => c === "POST /owner/auth/refresh")).toHaveLength(2);
 });
 
 // --- clients (#29) ----------------------------------------------------------------------------

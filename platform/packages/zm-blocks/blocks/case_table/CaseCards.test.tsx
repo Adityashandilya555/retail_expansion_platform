@@ -1,10 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
 import type { AppUi, UiPage } from "../../src";
 import { problem, sampleCases, sampleUi } from "../../src/test";
-import { drawPage, location } from "../../src/test/render";
+import { back, drawPage, location } from "../../src/test/render";
 
 const cardsPage = (props: Record<string, unknown> = {}): UiPage => ({
   key: "sites",
@@ -51,6 +51,17 @@ test("Open goes to the case page", async () => {
   drawPage(cardsPage(), { path: "/app/sites", routes, ui });
   await userEvent.setup().click(await screen.findByRole("button", { name: "Open MX-0003" }));
   expect(location()).toBe("/app/cases/MX-0003");
+});
+
+test.each(["Open", "History of"])("issue 750: words typed right before %s are there again after Back", async (button) => {
+  drawPage(cardsPage(), { path: "/app/sites", routes, ui });
+  const press = await screen.findByRole("button", { name: `${button} MX-0003` });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "bandra" } });
+  fireEvent.click(press);
+  await waitFor(() => expect(location()).toMatch(/^\/app\/cases\/MX-0003/));
+  back();
+  await waitFor(() => expect(location()).toBe("/app/sites?q=bandra"));
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "bandra");
 });
 
 test("without short names the strip shows the stage names; empty and failed states", async () => {
@@ -180,4 +191,35 @@ test("issue 558: a field called case_priority is a line on the card and sorts by
   };
   expect(await sorted("Landlord's priority")).toEqual(["MX-0002", "MX-0001", "MX-0003"]);
   expect(await sorted("Priority")).toEqual(["MX-0002", "MX-0003", "MX-0001"]);
+});
+
+test("issue 731: a page that offers both views keeps the one the person picked", async () => {
+  const both = cardsPage({ view: undefined, views: ["cards", "table"] });
+  drawPage(both, { path: "/app/sites", routes, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / }); // the first one, until they pick
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Table" }));
+  expect(await screen.findByRole("table")).toBeDefined();
+  expect(screen.queryByRole("article")).toBeNull();
+  await expectNoAxeViolations();
+  cleanup();
+  drawPage(both, { path: "/app/sites", routes, ui }); // they come back
+  expect(await screen.findByRole("table")).toBeDefined();
+  cleanup();
+  drawPage({ ...both, key: "archive" }, { path: "/app/archive", routes, ui }); // another page's list is its own
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  cleanup();
+  drawPage(cardsPage(), { path: "/app/sites", routes, ui }); // and a page that offers one draws that
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(screen.queryByRole("radio", { name: "Table" })).toBeNull();
+});
+
+test("issue 731: a closed site's card says where it stopped, not the last stage", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have a case");
+  const began = ["2026-11-01T00:00:00Z", "2026-11-09T00:00:00Z"]; // the third never did: closed with the case
+  const stages = first.stages.map((s, i) => ({ ...s, state: i === 0 ? ("done" as const) : ("closed" as const), started_at: began[i] ?? null }));
+  drawPage(cardsPage(), { path: "/app/sites?tab=closed", routes: { "GET /app/cases": () => [{ ...first, status: "closed", stages }] }, ui });
+  const shown = await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(shown.textContent).toContain("Stopped at LEGAL");
+  expect(shown.textContent).toContain("2 of 3");
 });

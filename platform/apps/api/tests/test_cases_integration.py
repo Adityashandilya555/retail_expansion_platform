@@ -14,8 +14,10 @@ import asyncio
 import dataclasses
 import json
 import os
+import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,9 +28,10 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import cases, repair, tasks
-from zm_api.context import PlatformRegistry, Resolver
+from zm_api import attention, cases, repair, tasks
+from zm_api.context import POOL_WAIT, PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
@@ -478,12 +481,44 @@ def test_a_department_list_counts_reached_cases_against_the_cap(
     assert b not in listed()[0]
 
 
+@pytest.mark.parametrize(
+    "path", ["/app/cases", "/app/search?q=MX", "/app/activity", "/app/kpis?flow=store_launch"]
+)
+def test_twelve_department_heads_at_once_leave_the_app_answering(world: World, path: str) -> None:
+    """#749: the client's five connections were all held by lists waiting for a second one."""
+    with ThreadPoolExecutor(13) as pool:
+        asked = [pool.submit(world.http.get, path, headers=world.auth("legal2")) for _ in range(12)]
+        slowest = 0.0
+        while not all(f.done() for f in asked):
+            began = time.monotonic()
+            assert world.get("bd1", "/app/me")["name"] == "Bd1"
+            slowest = max(slowest, time.monotonic() - began)
+        assert [f.result().status_code for f in asked] == [200] * 12
+    # a request the lists starve waits POOL_WAIT; a slow runner needs the room below it
+    assert 0 < slowest < POOL_WAIT - 1
+
+
 def test_my_tasks_count_in_the_list(world: World) -> None:
     found = rows(world, "legal1")
     assert found[world.codes["A"]]["my_tasks"] == 1  # legal_dd_checklist
     assert world.codes["B"] not in found  # #56: Legal L1 is `own`, and B never reached Legal
     assert rows(world, "bd2")[world.codes["B"]]["my_tasks"] == 0  # bd_site_details is bd1's
     assert rows(world, "bd1")[world.codes["B"]]["my_tasks"] == 1
+
+
+def test_a_finished_stage_ends_at_the_same_moment_in_the_list_and_on_the_case(world: World) -> None:
+    """Issue 710: the charts of sites through a stage per month count the list's `ended_at`. The
+    preview's rows, which such a chart is judged by before Publish, fill it for the same stages."""
+    listed = rows(world, "mgr")
+    finished = 0
+    for code in world.codes.values():
+        case = world.get("mgr", f"/app/cases/{code}")
+        there = {s["key"]: s["ended_at"] for s in case["stages"] if s["state"] == "done"}
+        here = {s["key"]: s for s in listed[code]["stages"]}
+        assert {k: here[k]["ended_at"] for k in there} == there and all(there.values())
+        assert all(s["ended_at"] is None for s in here.values() if s["state"] in ("open", "queued"))
+        finished += len(there)
+    assert finished
 
 
 def test_the_closed_case_detail_has_its_ends(world: World) -> None:
@@ -907,6 +942,86 @@ def test_correct_rent_after_bd_submits(world: World) -> None:
     ]
 
 
+def test_who_helped_or_corrected_did_the_work_too(world: World) -> None:
+    """Issue 692: a colleague counts when an answer of theirs was sent, a correction when someone
+    at the client made it to a value of the submission after it was sent."""
+    code = world.codes["A"]
+    ((case, task, sent),) = vault_sql(
+        "pilot",
+        "select s.case_id, s.operaton_task_id, s.values from app.submissions s"
+        " join app.cases c on c.id = s.case_id"
+        " where c.code = %s and s.task_def_key = 'bd_site_details'",
+        code,
+    )
+    used, unused, asked, before, ours, other, fixed = (uuid.uuid4() for _ in range(7))
+    picked, repicked = uuid.uuid4(), uuid.uuid4()
+    rows, no_rows, files, no_files, one = (uuid.uuid4() for _ in range(5))
+    pick = {"source": "vendors", "id": "7", "label": "Acme"}
+
+    def also() -> set[uuid.UUID]:
+        async def go() -> list[dict[str, Any]]:
+            async with Stack() as stack:
+                return await tasks.decisions(await stack.ctx(world.slug), case)
+
+        (details,) = [d for d in asyncio.run(go()) if d["task_def_key"] == "bd_site_details"]
+        return set(details["also"])
+
+    was = also()  # the correction above
+    edit = "update app.submissions set values = values {} where operaton_task_id = %s"
+    paint, tiles, lamps = ({"item": i, "cost": 5} for i in ("Paint", "Tiles", "Lamps"))
+    plan, photo, lease = ({"key": k, "sha256": k, "name": f"{k}.pdf"} for k in ("a", "b", "c"))
+    more = {
+        "issue_692": pick,
+        "issue_692_list": [paint, tiles | {"cost": 6}, lamps],
+        "issue_692_files": [plan, photo],
+    }
+    vault_sql("pilot", edit.format("|| %s::jsonb"), json.dumps(more), task)
+    rent = {"monthly_rent": sent["monthly_rent"]}
+    for who, values, done in (
+        (used, rent, True),
+        (unused, {"monthly_rent": -1, "nowhere": None}, True),
+        (asked, rent, False),
+        # a record picked by the colleague, renamed before the owner sent it; and another one
+        (picked, {"issue_692": pick | {"label": "Acme Ltd"}}, True),
+        (repicked, {"issue_692": pick | {"id": "8"}}, True),
+        # the owner edited one row of theirs, and added another; or replaced all they gave
+        (rows, {"issue_692_list": [paint, tiles]}, True),
+        (no_rows, {"issue_692_list": [tiles, {}, None]}, True),
+        (files, {"issue_692_files": [lease, photo]}, True),
+        (no_files, {"issue_692_files": [lease]}, True),
+        (one, {"issue_692_list": "Paint", "issue_692": [paint]}, True),  # another type since
+    ):
+        vault_sql(
+            "pilot",
+            "insert into app.task_delegations (case_id, operaton_task_id, task_def_key, owner,"
+            " delegate, by_user, kind, values, resolved_at) values (%s, %s, 'bd_site_details',"
+            " %s, %s, %s, 'ask', %s::jsonb, case when %s then now() end)",
+            case, task, who, who, who, json.dumps(values), done,
+        )  # fmt: skip
+    for who, field, kind, at in (
+        (before, "monthly_rent", "client", "-infinity"),
+        (ours, "monthly_rent", "owner", "now"),
+        (other, "nowhere", "client", "now"),
+        (fixed, "monthly_rent", "client", "now"),
+    ):
+        vault_sql(
+            "pilot",
+            "insert into app.value_corrections (case_id, field, reason, by_user, by_kind, at)"
+            " values (%s, %s, 'issue 692', %s, %s, %s::timestamptz)",
+            case, field, who, kind, at,
+        )  # fmt: skip
+    try:
+        assert also() - was == {used, fixed, picked, rows, files}
+    finally:
+        vault_sql("pilot", "delete from app.value_corrections where reason = 'issue 692'")
+        vault_sql("pilot", edit.format("- %s::text[]"), list(more), task)
+        made = [str(u) for u in (used, unused, asked, picked, repicked)]
+        made += [str(u) for u in (rows, no_rows, files, no_files, one)]
+        vault_sql(
+            "pilot", "delete from app.task_delegations where delegate = any(%s::uuid[])", made
+        )
+
+
 def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
     """#261, #245: a stage whose start fails for good is in "needs attention", with the engine's
     reason for the owner only. Retried too early it is back in the list; once the cause is fixed,
@@ -957,6 +1072,29 @@ def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
                 world.http.get("/app/admin/attention", headers=world.auth("bd1")).status_code == 403
             )
 
+            async def told() -> None:  # issue 756: two passes of the worker, one event
+                async with Stack() as stack:
+                    ctx = await stack.ctx(world.slug)
+                    for _ in range(2):
+                        await attention.announce(ctx)
+
+            asyncio.run(told())
+            assert vault_sql(
+                "pilot",
+                "select e.payload from app.events e join app.cases c on c.id = e.case_id"
+                " where e.kind = 'case_stuck' and c.code = %s",
+                code,
+            ) == [
+                (
+                    {
+                        "kind": "incident",
+                        "stage": "BD - Site qualification",
+                        "step": None,
+                        "cases": 1,
+                    },
+                )
+            ]
+
             retry = f"/app/admin/attention/{item['id']}/retry"
             pause = f"process-instance/{main}/suspended"  # what a hold does
             op.put(pause, json={"suspended": True}).raise_for_status()
@@ -978,3 +1116,35 @@ def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
             assert listed("owner") == []
         finally:
             vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
+
+
+def test_a_second_connection_while_holding_one_is_found(nested: list[str]) -> None:
+    """The guard of `conftest.nested`: app code (by its path) that nests, and that doesn't."""
+    app = compile(
+        "async def inner(db):\n"
+        "    async with db.connect():\n"
+        "        pass\n"
+        "async def nests(db):\n"
+        "    async with db.connect():\n"
+        "        await inner(db)\n"
+        "async def in_turn(db):\n"
+        "    await inner(db)\n"
+        "    await inner(db)\n",
+        "/zm_api/made_up.py",
+        "exec",
+    )
+    code: dict[str, Any] = {}
+    exec(app, code)
+
+    async def go(name: str) -> None:
+        engine = create_async_engine(PLATFORM_URL, pool_size=2)
+        await code[name](engine)
+        await engine.dispose()
+
+    asyncio.run(go("in_turn"))
+    assert nested == []
+    asyncio.run(go("nests"))
+    assert nested == [
+        "made_up.inner:2 < made_up.nests:6\n    while holding the one from made_up.nests:5"
+    ]
+    nested.clear()

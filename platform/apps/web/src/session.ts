@@ -1,8 +1,9 @@
 // Client sign-in (#22): the access token lives only in memory; the refresh token is an httpOnly
 // cookie the API sets on /auth. One refresh at a time: two with the same cookie would look like a
 // reused token, and the API would revoke the whole session.
-import { createApiClient, type components } from "@zm/api-client";
+import { createApiClient, type Problem, type components } from "@zm/api-client";
 import type { BrandLook, ZmLookOverride } from "@zm/ui";
+import { notifyError } from "@zm/ui";
 import { setSentryTag } from "@zm/ui/sentry";
 
 type TokenOut = components["schemas"]["TokenOut"];
@@ -17,6 +18,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<boolean> | null = null;
 // Bumped by forget(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
+const BUSY_RETRY_MS = 15_000;
+let busy = false; // the last renewal got a 503: it says nothing about the session (#749)
 let previewAsk: PreviewAsk = {}; // the preview studio's switches (S3-42)
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -93,6 +96,16 @@ api.use({
   },
 });
 
+// A read the API had no database connection for (#749): blocks only say what didn't load, so its
+// words go here, once however many reads of the page were refused. A change shows its own error.
+api.use({
+  async onResponse({ request, response }) {
+    if (request.method !== "GET" || response.status !== 503) return;
+    const problem = (await response.clone().json().catch(() => null)) as Problem | null;
+    if (problem?.code === "busy" && problem.detail) notifyError(problem.detail, "busy");
+  },
+});
+
 /** `X-Preview-As` (zm_api.context.parse_persona): `initiator`, or department levels `<department>:<level>[@<region>]`
  * joined by `,`, then `+<role>` for each role held; a persona may hold only roles (`+cfo`). */
 const SEAT = "[a-z][a-z0-9_]*:[1-9]\\d?(@[a-z][a-z0-9]*)?";
@@ -144,10 +157,14 @@ export async function findWorkspace(code: string): Promise<Outcome<Workspace>> {
   }
 }
 
+/** What a refused sign-in says when it isn't about the password: too many attempts, or the server is full. */
+const wait = (status: number): string | null =>
+  status === 429 ? "Too many attempts. Wait a few minutes and try again." : status === 503 ? "Z-Matrix is busy. Try again in a moment." : null;
+
 export async function signIn(code: string, email: string, password: string): Promise<Outcome<null>> {
   try {
-    const { data } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
-    if (!data) return { ok: false, message: "Wrong email or password." };
+    const { data, response } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
+    if (!data) return { ok: false, message: wait(response.status) ?? "Wrong email or password." };
     keep(data);
     return { ok: true, value: null };
   } catch {
@@ -161,11 +178,12 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
     const { data, error, response } = await api.POST("/auth/invite/accept", { body: { token: inviteToken, password } });
     if (!data) {
       const message =
-        response.status === 404
+        wait(response.status) ??
+        (response.status === 404
           ? "This invite link is invalid or has expired. Ask your administrator for a new one."
           : error?.errors?.some((e) => e.path === "/password")
             ? "Choose a password of at least 12 characters."
-            : "We couldn't set your password. Try again, or ask your administrator for help.";
+            : "We couldn't set your password. Try again, or ask your administrator for help.");
       return { ok: false, message };
     }
     keep(data);
@@ -179,11 +197,17 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
 export function refresh(): Promise<boolean> {
   const started = generation;
   inflight ??= (async () => {
+    busy = false;
     try {
-      const { data } = await api.POST("/auth/refresh");
+      const { data, response } = await api.POST("/auth/refresh");
       if (started !== generation) return false; // signed out meanwhile: drop the new token
+      busy = response.status === 503;
       if (data) keep(data);
-      else forget();
+      else if (!busy) forget();
+      else if (token) {
+        clearTimeout(timer);
+        timer = setTimeout(() => void refresh(), BUSY_RETRY_MS);
+      }
       return data !== undefined;
     } catch {
       return false;
@@ -204,14 +228,17 @@ export async function signOut() {
 }
 
 export async function loadMe(): Promise<Me | null> {
-  const { data } = await api.GET("/app/me");
+  const { data, response } = await api.GET("/app/me");
+  if (response.status >= 500 || response.status === 429) throw new Error(`GET /app/me answered ${response.status}`); // says nothing about the session
   if (data) setSentryTag("client", data.client.slug); // errors from here on name the client (#60)
   return data ?? null;
 }
 
 /** The signed-in user, signing in silently from the refresh cookie after a reload; null = signed out. */
 export async function currentUser(): Promise<Me | null> {
-  return signedIn() || (await refresh()) ? loadMe() : null;
+  if (signedIn() || (await refresh())) return loadMe();
+  if (busy) throw new Error("POST /auth/refresh answered 503"); // Retry, not the sign-in page
+  return null;
 }
 
 /** The active release's screens for this user (#27); null before the client's first publish. */

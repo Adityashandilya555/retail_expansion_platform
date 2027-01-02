@@ -4,16 +4,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import { renderWithZm } from "@zm/ui/test";
 import { useEffect } from "react";
+import { onTestFinished } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { BlocksApi } from "../api";
+import "../onDemand"; // loaded already: a busy machine takes longer over it than a test waits
 import { BrandImages, type BrandImageResolver } from "../brand";
 import { PageRenderer } from "../PageRenderer";
 import type { AppUi, UiPage } from "../registry";
+import { stopSending } from "../sender";
 import { fixtureApi, sampleUi } from "./index";
 
 let go: NavigateFunction | undefined;
 /** Follow a link while the page stays open. */
 export const follow = (to: string) => act(() => go?.(to));
+/** The browser's Back. */
+export const back = () => act(() => go?.(-1));
 
 function Location() {
   const navigate = useNavigate();
@@ -35,6 +40,7 @@ export function drawPage(
   }: { path?: string; routes?: Parameters<typeof fixtureApi>[0]; scheme?: "light" | "dark"; ui?: AppUi; brand?: BrandImageResolver } = {},
 ): Request[] {
   const { api, calls } = fixtureApi(routes);
+  onTestFinished(() => stopSending(api)); // an unfinished form still asks before the page closes
   const drawn = <PageRenderer page={page} ui={ui} />;
   renderWithZm(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

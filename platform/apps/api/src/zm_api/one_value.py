@@ -4,8 +4,9 @@
 variables, and each running stage of the case has a copy of its own, taken as it started and given
 back as it ends. A field that two steps fill while both may be open (stages side by side, a step
 beside its stage, issue 507) would so be left with whichever copy was given back last, not with the
-value saved last. So whatever saves such a field, a submission, an event, a connector or a rule
-table, tells every running instance of the case, within `reassign.moving`:
+value saved last. A stage's watch (#249) may read a field that only a step of another stage fills:
+its own copy would never change (issue 753). So whatever saves such a field, a submission, an event,
+a connector or a rule table, tells every running instance of the case, within `reassign.moving`:
 
 - the case's main process (and the sub-flow the step is in) before the engine completes the step: a
   rule after it may run in that same call. Neither has a watch, but a stage waiting there for its
@@ -25,24 +26,38 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from pydantic import TypeAdapter
 from sqlalchemy import text
 
 from zm_api import tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient, OperatonError
+from zm_compiler.conditions import fields_read
+from zm_schema.models import Condition
 from zm_schema.rules import person_inputs, person_var
 
 _log = logging.getLogger(__name__)
 
 TRIES = 3
+_CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 
 
-def shared(routing_vars: Mapping[str, Iterable[str]]) -> set[str]:
-    """The routing names more than one step (or event) sends. Not counting the start form, which is
-    over before any of them opens."""
+def _watched(workflow: Mapping[str, Any]) -> set[str]:
+    """The routing names the watches of its stages read, a sub-flow's too. Not a flow's own watch:
+    each stage that fills its field has it (`Watch`)."""
+    flows = [*workflow.get("flows", []), *(workflow.get("subflows") or {}).values()]
+    rules = [w["when"] for f in flows for st in f.get("stages", []) for w in st.get("watch") or []]
+    return {name for rule in rules for name in fields_read(_CONDITION.validate_python(rule))}
+
+
+def shared(routing_vars: Mapping[str, Iterable[str]], workflow: Mapping[str, Any]) -> set[str]:
+    """The routing names more than one step (or event) sends, and those one sends that a stage's
+    watch reads. Not counting the start form, which is over before any of them opens."""
     steps = [set(names) for key, names in routing_vars.items() if not key.startswith("start:")]
-    return {name for name, n in Counter(x for s in steps for x in s).items() if n > 1}
+    sent = Counter(x for s in steps for x in s)
+    watched = _watched(workflow)
+    return {name for name, n in sent.items() if n > 1 or name in watched}
 
 
 @dataclass
@@ -75,6 +90,22 @@ async def _set(engine: OperatonClient, instance: str, values: Mapping[str, Any])
         else:
             return {k: has.get(k) for k in new}
     raise AssertionError("unreachable")
+
+
+async def seed(engine: OperatonClient, instance: str, values: Mapping[str, Any]) -> None:
+    """Before a move: the instance gets those of `values` it doesn't have, one it has no such
+    variable for too (a rule that reads it would fail)."""
+    for attempt in range(TRIES):
+        has = await engine.values(instance)
+        new = {k: v for k, v in values.items() if k not in has or has[k] != v}
+        try:
+            if new:
+                await engine.set_variables(instance, new)
+            return
+        except OperatonError as e:
+            if not e.locked or attempt == TRIES - 1:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
 
 
 async def tell_case(
@@ -111,6 +142,33 @@ async def put_back(engine: OperatonClient, told: Told) -> None:
             _log.exception("couldn't put back what %s was told", instance)
 
 
+async def _tell(
+    engine: OperatonClient, code: str, instance: str, values: Mapping[str, Any]
+) -> None:
+    """`_set`, but for a stop rule of a release compiled before its end was a job (issue 753): the
+    engine can't end the stage on a write and takes the whole write back. The values go one at a
+    time then, so only the one the rule stops on is left out and the stage goes on as it did."""
+    try:
+        await _set(engine, instance, values)
+    except OperatonError as e:
+        if e.upstream_type != "NullPointerException":
+            raise
+        if len(values) == 1:
+            _log.warning("a stop rule of case %s couldn't fire: publish again", code)
+            return
+        for name, value in values.items():
+            await _tell(engine, code, instance, {name: value})
+
+
+async def unlike(
+    engine: OperatonClient, instances: Collection[str], values: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Those of `values` that one of `instances` doesn't have: setting one it has would open a
+    watch's step again."""
+    has = [await engine.values(i) for i in instances] if values else []
+    return {k: v for k, v in values.items() if any(k not in h or h[k] != v for h in has)}
+
+
 async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, Any]) -> None:
     """Once the engine completed the step: every running instance of the case (a held one too) that
     has other values gets these. One that ended meanwhile is skipped: what an earlier one was told
@@ -120,7 +178,7 @@ async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, An
     query = {"businessKey": code}
     for instance in await engine.find_instances(query):
         try:
-            await _set(engine, instance["id"], values)
+            await _tell(engine, code, instance["id"], values)
         except ApiError:
             if any(i["id"] == instance["id"] for i in await engine.find_instances(query)):
                 raise
@@ -129,8 +187,8 @@ async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, An
 async def shared_of(
     ctx: ClientContext, version: int, values: Mapping[str, Any]
 ) -> tuple[dict[str, Any], bool]:
-    """Those of the engine's `values` that another step of the release sends too, and whether it
-    has sub-flows."""
+    """Those of the engine's `values` that the case's other stages need too (`shared`), and whether
+    the release has sub-flows."""
     if not values:
         return {}, False
     async with ctx.db.connect() as conn:
@@ -139,7 +197,7 @@ async def shared_of(
             {"v": version},
         )
         row = found.one()
-    both = shared(row.routing_vars)
+    both = shared(row.routing_vars, row.workflow)
     return {k: v for k, v in values.items() if k in both}, bool(row.workflow.get("subflows"))
 
 
@@ -151,8 +209,13 @@ async def everywhere(
     table's, an event's), whose values are saved: it sends `Told.values`, what the case has now of
     `values`, as a retry may come after someone saved a newer one. `own`: the instances the step is
     in. When the call is refused the case's process has its own values back."""
+    from zm_api import migration  # it reads this module
+
     told = Told(values=await current(ctx, case.id, case.release_version, values))
     both, nested = await shared_of(ctx, case.release_version, told.values)
+    more = await migration.on_the_way(ctx, case.id, case.release_version, {})
+    both |= more
+    told.values |= await unlike(ctx.operaton, own, more)
     try:
         for instance in own:
             root = case.process_instance_id
@@ -196,18 +259,27 @@ async def current(
 async def as_saved(ctx: ClientContext, sub: "tasks.Submission") -> None:
     """A submission the engine never took, after no clear answer: whatever the case was told of it
     goes back to the values it has."""
+    from zm_api import migration  # it reads this module
+
     case, sent = await of_submission(ctx, sub, await tasks._engine_values(ctx, sub))
     back = await current(ctx, sub.case_id, sub.release_version, sent)
+    back |= await migration.as_it_is(ctx, sub.case_id, sub.release_version, sent)
     await tell_others(ctx.operaton, case[0], back)
 
 
-async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any]) -> None:
-    """`values` are off the case again: their step was never sent, but its process may have been
-    told of them, with no clear answer. It gets what the case has. Logged when that fails too: the
-    next step or correction that saves the field tells it."""
+async def take_back(
+    ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any], own: Mapping[str, Any]
+) -> None:
+    """`values`, of the answers `own`, are off the case again: their step was never sent, but its
+    process may have been told of them, with no clear answer. It gets what the case has. Logged when
+    that fails too: the next step or correction that saves the field tells it."""
+    from zm_api import migration  # it reads this module
+
     try:
         both, _ = await shared_of(ctx, case.release_version, values)
         back = await current(ctx, case.id, case.release_version, both)
+        ahead = await migration.read_ahead(ctx, case.id, case.release_version, own)
+        back |= await migration.as_it_is(ctx, case.id, case.release_version, ahead)
         await tell_others(ctx.operaton, case.code, back)
     except Exception:
         _log.exception(
@@ -220,8 +292,10 @@ async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str,
 async def of_submission(
     ctx: ClientContext, sub: "tasks.Submission", values: Mapping[str, Any]
 ) -> tuple[tuple[str, str], dict[str, Any]]:
-    """The submission's case (its code and main process), and what others must be told of it."""
+    """The submission's case (its code and main process), and what others must be told of it, and
+    with it (`Submission.more`)."""
     both, _ = await shared_of(ctx, sub.release_version, values)
+    both |= await sub.more(ctx)
     return await _case(ctx, sub.case_id) if both else ("", ""), both
 
 

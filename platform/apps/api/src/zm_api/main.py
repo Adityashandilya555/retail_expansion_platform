@@ -7,6 +7,7 @@ from starlette.routing import Route
 
 from zm_api import (
     activity,
+    approval_requests,
     archives,
     attention,
     auth,
@@ -43,9 +44,11 @@ from zm_api import (
     mcp_oauth,
     migration,
     missing_details,
+    more_time_routes,
     notifications_routes,
     org_moves,
     outbox,
+    overwritten,
     owner_tokens,
     people,
     preview,
@@ -80,6 +83,11 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.platform = PlatformRegistry()  # client registry + owner tables
     app.state.resolver = resolver or Resolver(app.state.platform)
     app.state.workspace_limit = auth.RateLimit(10, 60.0)  # POST /auth/workspace: 10/min/IP
+    # sign-ins and accepted invites (issue 673), per address; sign-ins per account
+    app.state.sign_in_address_limit = auth.RateLimit(*auth.SIGN_IN_ADDRESS)
+    app.state.sign_in_limit = auth.RateLimit(*auth.SIGN_IN_ACCOUNT)
+    app.state.session_limit = auth.RateLimit(*auth.SESSIONS)  # refresh and sign-out, per address
+    app.state.hook_ip_limit = auth.RateLimit(*hooks.RATE_IP)  # before the client is looked up
     # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
     # /app/admin/workflow/ask: one message can take a dozen calls
@@ -103,6 +111,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         publish.routes,
         decisions.routes,
         checks.routes,
+        overwritten.routes,
         uniques.routes,
         uniques.app_routes,
         org_moves.routes,
@@ -115,6 +124,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         preview.routes,
         tasks_routes.routes,
         notifications_routes.routes,
+        more_time_routes.routes,
         cases_routes.routes,
         archives.routes,
         junk.routes,
@@ -138,6 +148,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         holidays.routes,
         limits_routes.routes,
         missing_details.routes,
+        approval_requests.routes,
         imports.routes,
         lookups.routes,
         people.people_routes,

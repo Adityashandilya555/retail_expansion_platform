@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import migration, release_change
+from zm_api import migration, missing_approvals, release_change
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.recheck import Recheck
 from zm_api.release_change import Change, ChangeIn, ChangePatch, sort
@@ -41,6 +41,101 @@ def outcome(r: migration.Running, changed: Any = None, sites: Any = None) -> tup
 def test_a_clean_site_moves_and_a_changed_one_stays_by_default() -> None:
     assert outcome(site("MX-1"))[0] == "moves"
     assert outcome(site("MX-2", FINANCE)) == ("stays", "changed rule: left on v3")
+
+
+def test_a_site_missing_an_approval_stays_with_the_reason() -> None:
+    """Issue 691: ten sites, four of them past the step that got an approval."""
+    why = "finished Payment details before the CFO approval was added"
+    missing = Recheck("approval", "fin_pay__appr_cfo", "finance", "Not asked", "Asked", why)
+    sites = [site(f"MX-{i}", *[missing] * (i > 6)) for i in range(1, 11)]
+    assert Counter(outcome(r)[0] for r in sites) == {"moves": 6, "stays": 4}
+    assert outcome(sites[-1]) == ("stays", f"{why}: left on v3")
+    assert outcome(site("MX-2", missing, FINANCE, ROUTE))[1] == f"{why}; changed rule: left on v3"
+    # the choices are the same: its key, or the site's own
+    key = release_change.group_key(missing)
+    assert outcome(sites[-1], {key: "keep"})[0] == "moves_keeping"
+    assert outcome(sites[-1], {}, {"MX-10": "reopen"})[0] == "moves_reopening"
+
+
+MISSED = Recheck("approval", "fin_pay__appr_cfo", "finance", "Not asked", "Asked", "w")
+"""An approval the release added to a step the site had finished."""
+
+
+def test_a_site_missing_an_approval_moves_and_is_asked_for_it() -> None:
+    """Issue 844: the release's processes wait where it is missing, so asking is the default."""
+    sites = [site(f"MX-{i}", *[MISSED] * (i > 6), can_ask=True) for i in range(1, 11)]
+    assert Counter(outcome(r)[0] for r in sites) == {"moves": 6, "moves_asking": 4}
+    r, key = sites[-1], release_change.group_key(MISSED)
+    assert sort(r, 3, {}, {}).asks == (MISSED.rule,)
+    assert outcome(r, {key: "keep"})[0] == "moves_keeping"
+    assert outcome(r, {key: "leave"})[0] == "stays"
+    # a rule that isn't an approval keeps its own default, and the strictest holds
+    both = site("MX-2", MISSED, ROUTE, can_ask=True)
+    route = release_change.group_key(ROUTE)
+    assert outcome(both)[0] == "stays"
+    assert sort(both, 3, {route: "keep"}, {}).asks == (MISSED.rule,)
+    assert outcome(both, {route: "reopen"})[0] == "moves_reopening"
+    # an approval its new rule wouldn't have asked isn't missing
+    gone = Recheck("approval", "fin_pay__appr_cfo", "finance", "Asked", "Not asked")
+    assert outcome(site("MX-2", gone, can_ask=True))[0] == "stays"
+
+
+def test_each_missed_approval_follows_its_own_choice() -> None:
+    other = Recheck("approval", "fin_pay__appr_legal_L2", "finance", "Not asked", "Asked", "w")
+    r = site("MX-2", MISSED, other, can_ask=True)
+    assert sort(r, 3, {}, {}).asks == (MISSED.rule, other.rule)
+    keep = {release_change.group_key(other): "keep"}
+    found = sort(r, 3, keep, {})  # type: ignore[arg-type]
+    assert (found.outcome, found.asks) == ("moves_asking", (MISSED.rule,))
+    # the owner's choice for the site: every approval, and the rest stays as it was decided
+    own = sort(site("MX-2", MISSED, other, ROUTE, can_ask=True), 3, keep, {"MX-2": "ask"})  # type: ignore[arg-type]
+    assert (own.outcome, own.asks) == ("moves_asking", (MISSED.rule, other.rule))
+
+
+def test_a_step_done_before_the_import_is_not_asked_unless_someone_says_so() -> None:
+    before = Recheck(
+        "approval", "fin_pay__appr_cfo", "finance", "Not asked", "Asked", "w", imported=True
+    )
+    r, key = site("MX-2", before, can_ask=True), release_change.group_key(before)
+    assert key != release_change.group_key(MISSED)
+    assert outcome(r)[0] == "moves_keeping"
+    assert outcome(r, {key: "ask"})[0] == "moves_asking"
+
+
+def test_a_release_without_waiting_points_cant_ask() -> None:
+    r, key = site("MX-2", MISSED), release_change.group_key(MISSED)
+    assert outcome(r)[0] == "stays"
+    assert outcome(r, {key: "ask"})[0] == "stays"
+    assert outcome(r, {}, {"MX-2": "ask"})[0] == "stays"
+    assert outcome(r, {key: "keep"})[0] == "moves_keeping"
+
+
+def test_what_a_move_records_says_which_approvals_it_asks_for() -> None:
+    other = Recheck("approval", "fin_pay__appr_legal_L2", "finance", "Not asked", "Asked", "w")
+    r = site("MX-2", MISSED, other, can_ask=True)
+    found = migration.settled(v1(), [r], {"MX-2": "ask"}, {"MX-2": [other.rule]})["MX-2"]
+    assert (found["choice"], found["asks"]) == ("ask", [other.rule])
+    every = migration.settled(v1(), [r], {"MX-2": "ask"})["MX-2"]
+    assert every["asks"] == [MISSED.rule, other.rule]
+    assert "asks" not in migration.settled(v1(), [r], {"MX-2": "keep"})["MX-2"]
+    for nothing in (site("MX-2", ROUTE, can_ask=True), site("MX-2", MISSED)):
+        with pytest.raises(UnprocessableContent, match="no approval to ask for"):
+            migration.settled(v1(), [nothing], {"MX-2": "ask"})
+
+
+def test_an_approvals_group_is_named_as_its_step() -> None:
+    doc = v1()
+    [entry] = [
+        t
+        for f in doc["flows"]
+        for s in f["stages"]
+        for t in s.get("tasks", [])
+        if t.get("id") == "fin_ca_entry"
+    ]
+    entry["approval"] = {"chain": [{"approver": {"department": "legal", "level": 2}}]}
+    x = Recheck("approval", "fin_ca_entry__appr_legal_L2", "finance", "Not asked", "Asked")
+    named = release_change._rule_name(doc, FLOW, x)
+    assert named == "Enter CA code, KYC and amount: Legal L2 approval"
 
 
 def test_each_choice_of_its_rule_gives_its_outcome() -> None:
@@ -297,6 +392,32 @@ def test_the_acceptance_mix_moves_some_leaves_some_and_waits_for_the_rest(
     assert vault.change.status == "done"  # type: ignore[union-attr]
 
 
+def test_only_a_site_that_is_to_move_is_let_past_an_approval_the_release_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 844: it waits on v1 for what v3 doesn't ask for; let on, the next pass moves it."""
+    let: list[list[str]] = []
+
+    async def let_past(ctx: Any, held: Any, to: int, change_id: Any) -> int:
+        assert (to, change_id) == (3, vault.change.id)  # type: ignore[union-attr]
+        let.append(sorted(held))
+        return len(held)
+
+    def waiting(code: str, *rechecks: Recheck) -> migration.Running:
+        r = site(code, *rechecks, held_at=[("p1", "fitout", "d1")])
+        r.block("later", "It waits for an approval v3 doesn't ask for there")
+        return r
+
+    monkeypatch.setattr(missing_approvals, "let_past", let_past)
+    busy = waiting("MX-3")
+    busy.block("later", "KYC isn't in v3")
+    sites = {1: [waiting("MX-1"), waiting("MX-2", FINANCE), busy, later("MX-4")]}
+    impacts(monkeypatch, sites)
+    vault = Vault(change())
+    assert run(vault) == Counter(release_change_let_on=1)
+    assert let == [["MX-1"]] and not vault.backed_off  # MX-2 stays on v1, so it waits there
+
+
 def test_an_owners_redo_moves_by_the_owner_so_the_stage_is_redone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -312,6 +433,7 @@ def test_an_owners_redo_moves_by_the_owner_so_the_stage_is_redone(
             "by": OWNER,  # finish_reopens repairs as them
             "to_version": 3,
             "choices": {"MX-8": "reopen"},
+            "asks": {},
             "change_id": vault.change.id,  # type: ignore[union-attr]
         }
     ]
@@ -415,6 +537,7 @@ def test_the_preview_groups_changed_rules_and_lists_what_happens_after_the_move(
     out = asyncio.run(release_change.preview(ctx, ChangeIn()))
     assert out.counts == {
         "moves": 1,
+        "moves_asking": 0,
         "moves_keeping": 0,
         "moves_reopening": 0,
         "stays": 2,

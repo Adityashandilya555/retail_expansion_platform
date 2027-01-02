@@ -4,13 +4,25 @@ with a reason; with nothing set the client admin hears of it, and the step says 
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from zm_api import barred, cases, comments, errors, hooks, reassign, releases, tasks, unreachable
+from zm_api import (
+    barred,
+    cases,
+    comments,
+    errors,
+    handovers,
+    hooks,
+    reassign,
+    releases,
+    tasks,
+    unreachable,
+)
 from zm_api.errors import NotFound
 
 from .test_tasks_unit import _with_approval
@@ -36,10 +48,10 @@ class Engine:
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         if "candidateGroups" in query:  # every group here has an active holder
-            return [self.task] if set(self.groups) & set(query["candidateGroups"]) else []
+            return [dict(self.task)] if set(self.groups) & set(query["candidateGroups"]) else []
         if query.get("unassigned") and self.task["assignee"]:
             return []
-        return [self.task]
+        return [dict(self.task)]
 
     async def get_task(self, task_id: str) -> dict[str, Any]:
         if task_id != self.task["id"]:
@@ -58,6 +70,9 @@ class Engine:
 
     async def hand(self, _id: str, user: str | None) -> None:
         self.task["assignee"] = user
+
+    async def restore_holder(self, task: dict[str, Any]) -> None:
+        self.task["assignee"] = task["assignee"]
 
 
 class World:
@@ -164,6 +179,7 @@ class World:
         mp.setattr(releases, "active_release", gives(None))
         mp.setattr(reassign, "record", record)
         mp.setattr(barred, "_tell", tell)
+        mp.setattr(handovers, "given_to", gives({}))
         mp.setattr(barred, "_apart_keys", gives([]))
         mp.setattr(hooks, "_system_user", gives(uuid.UUID(int=99)))
         mp.setattr(
@@ -184,7 +200,10 @@ class World:
         return asyncio.run(tasks.open_task(self.ctx, who, "t"))
 
     def pass_(self) -> int:
-        return asyncio.run(barred.fall_back(self.ctx))["fell_back"]
+        return self.passed().get("fell_back", 0)
+
+    def passed(self) -> dict[str, int]:
+        return {k: n for k, n in asyncio.run(barred.fall_back(self.ctx)).items() if n}
 
 
 ANA_L2 = {ANA: ({"bd": 2}, set())}
@@ -229,6 +248,51 @@ def test_a_named_approver_who_did_the_work_hands_it_to_the_fallback(
     assert w.pass_() == 1
     assert w.task["assignee"] is None and w.engine.groups == ["role__cfo"]
     assert w.recorded[0]["from_user"] == SAM
+
+
+@pytest.mark.parametrize("to", [None, {"role": "cfo"}, "allow_with_reason"])
+def test_a_holder_who_became_barred_gives_the_step_back_to_the_others(
+    monkeypatch: pytest.MonkeyPatch, to: Any
+) -> None:
+    """Issue 692: Sam corrected a value while he held the approval; Ana could do it."""
+
+    @asynccontextmanager
+    async def handing(*_: Any) -> Any:
+        yield SimpleNamespace(begin=Conn)
+
+    monkeypatch.setattr(handovers, "handing", handing)
+    w = World(monkeypatch, to, people=ANA_L2 | CORA, holder=SAM)
+    assert asyncio.run(barred.stuck(w.ctx)) == []  # not one nobody can do
+    w.task["suspended"] = True
+    assert w.passed() == {} and w.task["assignee"] == str(SAM)  # its case is on hold
+    del w.task["suspended"]
+    read = dict(w.task)
+    record = reassign.record
+
+    async def fails(*_: Any, **__: Any) -> None:
+        assert w.task["assignee"] is None
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(reassign, "record", fails)
+    with pytest.raises(RuntimeError):
+        w.passed()
+    assert w.task["assignee"] == str(SAM)  # his again, so the next pass tries again
+    monkeypatch.setattr(reassign, "record", record)
+    assert w.passed() == {"given_back": 1}
+    assert w.task["assignee"] is None and w.engine.groups == ["bd__L2"]
+    [row] = w.recorded
+    assert (row["from_user"], row["to_group"], row["kind"]) == (SAM, "bd__L2", "unclaim")
+    assert row["reason"] == barred.WHY_BACK
+    assert w.passed() == {} and w.view(ANA).editable
+
+    w.task["assignee"] = str(ANA)  # given to her since the step was read
+    w.engine.all_tasks = _async([read])  # type: ignore[method-assign]
+    assert w.passed() == {} and w.task["assignee"] == str(ANA)
+
+
+def test_a_holder_who_may_do_the_step_keeps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, {"role": "cfo"}, people=ANA_L2 | CORA, holder=ANA)
+    assert w.passed() == {} and w.task["assignee"] == str(ANA)
 
 
 def test_a_step_given_to_someone_since_it_was_read_stays_theirs(
@@ -427,6 +491,39 @@ def test_an_approval_of_named_people_who_all_did_the_work_is_found_too(
     w.engine.identity_links = _async(links)  # type: ignore[method-assign]
     [found] = asyncio.run(barred.stuck(w.ctx))
     assert found.cause == f"barred:{SAM}"
+
+
+def test_given_to_several_who_are_all_barred_it_is_listed_and_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 712: Ana of its group could do it, once a supervisor opens it to the group again."""
+    w = World(monkeypatch, {"role": "cfo"}, people=ANA_L2 | CORA, groups=[])
+    links = [{"type": "candidate", "userId": str(SAM)}]
+    w.engine.identity_links = _async(links)  # type: ignore[method-assign]
+    assert asyncio.run(barred.stuck(w.ctx)) == []  # not seen, were it not known to be given
+    monkeypatch.setattr(handovers, "given_to", _async({"t": ["Sam"]}))
+    [found] = asyncio.run(barred.stuck(w.ctx))
+    assert found.cause == f"barred:{SAM}"
+    assert w.pass_() == 0 and w.recorded == []
+    assert "client admin" in (w.view(SAM).read_only_reason or "")  # and is promised to nobody
+
+
+def test_the_head_of_the_group_it_was_taken_from_still_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 712: a Legal step in BD's stage, given to several people by name."""
+    w = World(monkeypatch, people={ANA: ({"legal": 2}, set())}, groups=[], history=[("x", CFO)])
+    links = [{"type": "candidate", "userId": str(SAM)}]
+    w.engine.identity_links = _async(links)  # type: ignore[method-assign]
+    monkeypatch.setattr(cases, "visible", _async(True))
+    monkeypatch.setattr(handovers, "first_of", _async(None))
+    with pytest.raises(NotFound):
+        w.view(ANA)
+    links_before = {"groupId": {"legal__L1"}, "userId": set()}
+    first = handovers.First(links_before, None, frozenset({str(SAM)}))
+    monkeypatch.setattr(handovers, "first_of", _async(first))
+    assert w.view(ANA).editable is False
+    assert w.view(SAM).editable is True
 
 
 def _async(value: Any) -> Any:

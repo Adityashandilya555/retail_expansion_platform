@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -564,7 +565,8 @@ def test_an_explicit_slug_must_be_ready_too(monkeypatch, caplog) -> None:
     monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
     assert security.rotate_service_accounts("postgresql://unused", ["pilot"], LOCAL) == ["pilot"]
     query, params = conn.queries[0]
-    assert "status = 'ready'" in query and params == {"all": False, "slugs": ["pilot"]}
+    assert "status::text = any(%(status)s" in query
+    assert params == {"all": False, "slugs": ["pilot"], "status": ["ready"]}
     assert opened == [] and "no ready client" in caplog.text
 
 
@@ -580,6 +582,45 @@ def test_a_client_with_a_step_that_runs_or_may_start_is_not_rotated(
     monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
     assert security.rotate_service_accounts("postgresql://unused", None, LOCAL) == ["pilot"]
     assert opened == [] and f"step operaton_service is {status}" in caplog.text
+
+
+# --- engine-tls (issue 678) -------------------------------------------------------------------
+
+
+def test_engine_tls_goes_one_by_one_and_stops_at_the_first_failure(monkeypatch, caplog) -> None:
+    ready = [(f"id-{s}", s, ENGINE) for s in ("a-local", "b", "c", "d")]
+    conn = Registry(ready=ready)
+    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: conn)
+    kept = {"id-a-local": {}, "id-b": {"supabase_ref": "x"}}
+
+    def opened(_conn: Any, client_id: str, *_: Any) -> Any:
+        return SimpleNamespace(secrets=kept.get(client_id, {"supabase_ref": client_id}))
+
+    seen: list[str] = []
+
+    def engine_tls(ctx: Any) -> bool:
+        seen.append(ctx.secrets["supabase_ref"])
+        if seen[-1] == "id-c":
+            raise RuntimeError("not verified")
+        return True
+
+    monkeypatch.setattr(security, "open_context", opened)
+    monkeypatch.setattr(security.railway, "engine_tls", engine_tls)
+    with caplog.at_level(logging.INFO):
+        assert security.engines_tls("postgresql://unused", None, LOCAL) == ["c"]
+    # a paused client's engine runs too, and Resume starts nothing anew
+    assert conn.queries[0][1]["status"] == ["ready", "revoked"]
+    assert seen == ["x", "id-c"]  # not the local one, and nobody after the failure
+    assert "engine-tls failed: not verified" in caplog.text
+
+
+def test_engine_tls_command(monkeypatch) -> None:
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
+    seen: list[Any] = []
+    monkeypatch.setattr(security, "engines_tls", lambda _dsn, slugs, _s: seen.append(slugs) or [])
+    worker_main.main(["engine-tls", "pilot"])
+    worker_main.main(["engine-tls", "--all"])
+    assert seen == [["pilot"], None]
 
 
 # --- logs -------------------------------------------------------------------------------------

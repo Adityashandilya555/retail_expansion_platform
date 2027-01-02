@@ -1,12 +1,12 @@
 """`/app/cases` and `/app/tasks` (#26): the HTTP side of `zm_api.tasks`."""
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Header, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from zm_api import (
     approvals,
@@ -71,9 +71,10 @@ class TaskItem(_Model):
     """Until when the holder put it aside; null: no follow-up."""
     item: str | None = None
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
-    kind: Literal["step", "missing_details"] = "step"
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
     """`missing_details` (issue 424): a request for details a release requires of a moved case; `id`
-    is the request's (`GET /app/missing-details/{id}`), not a task's."""
+    is the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue
+    844): an approval the case's step was done without; opened and sent as a task, by its `id`."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
     business_code: str | None = None
@@ -83,6 +84,8 @@ class TaskItem(_Model):
     """It is a decision: an approval, or a step with two buttons or more to pick from."""
     on_hold: bool = False
     """Its case is on hold: the step can't be submitted until it resumes."""
+    held: bool = False
+    """Someone has it whom I may not know (issue 712): no `assignee` then."""
 
 
 class FormOut(_Model):
@@ -144,6 +147,9 @@ class TaskDetail(_Model):
     """False when the user may only read the task: someone else's the flow's policy shows them."""
     read_only_reason: str | None = None
     """Why a step the user is a candidate for is read-only to them: separation of duties."""
+    can_release: bool = False
+    """The user holds the step and is kept from doing it (`read_only_reason`): they can still give
+    it back to its group."""
     form: FormOut
     show: dict[str, Any]
     """Read-only values from earlier steps, by field key."""
@@ -177,6 +183,9 @@ class TaskDetail(_Model):
     field with no value yet is left out, and so is one whose answer here was typed before someone
     saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
     hidden from the user, all at once: it changes when any of them is saved, and says no more."""
+    watched: "dict[str, WatchedOut | None]" = {}
+    """The case's newest value of each field on the page, null without one: a later read that has
+    another row says a value changed under an open page. A decision sends the ids back."""
     draft: "StepDraftOut | None" = None
     """The answers saved for this step so far (issue 478), when the user may know of them; the form
     is prefilled from them."""
@@ -210,6 +219,26 @@ class SubmitIn(_Model):
     values in `changed`, when this would replace a value saved since; sent again with each one's
     `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
     was saved since, a plain 409. Left out: not compared."""
+    watched: dict[str, int | None] | None = None
+    """On a decision (`task.decision`), the row (`id`) of each value in the task detail's `watched`
+    as the page shows it, null for one with no value: 409 `shown_changed` when one the decision goes
+    by is another now. Left out: not compared."""
+    replace_reason: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = None
+    """Why this replaces an answer another person gave while this step was open, needed where
+    `changed` says `needs_reason` (issue 644)."""
+
+
+class WatchedOut(_Model):
+    """The case's newest value of a field on the page: which row it is, and who saved it when."""
+
+    id: int
+    at: datetime
+    by_name: str | None
+    value: Any = None
+    """Only of one that is in neither `show` nor `given`: a field this form fills, or what a locked
+    one takes its value from. People by name."""
 
 
 class DelegationOut(_Model):
@@ -249,8 +278,9 @@ class ReturnedOut(_Model):
 
 
 class SavedFieldOut(_Model):
-    by: UUID
-    by_name: str
+    by: UUID | None
+    """Null, as every name here, when I may not know who has the step (issue 712)."""
+    by_name: str | None
     at: datetime
 
 
@@ -259,7 +289,7 @@ class DraftFileOut(_Model):
     """For `GET /app/files/{id}/download`."""
     field: str
     name: str
-    uploaded_by_name: str
+    uploaded_by_name: str | None
 
 
 class StepDraftOut(_Model):
@@ -306,7 +336,7 @@ class SubmitOut(_Model):
     status: Literal["pending", "completed", "committed", "failed", "resolved"]
     """`committed` normally; `pending`/`completed` while a repeated request's first is running.
     `completed` with a 202 (issue 446): the engine took the step; its details are still being
-    saved."""
+    saved. `pending` with a 202: it is saved and still on its way to the engine."""
     case_id: UUID | None
     release_version: int | None
     message: str | None = None
@@ -426,34 +456,46 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is None
         else tasks.hidden_fields(view.release.workflow, view.me.levels)
     )
-    # issue 218: inside a for-each the case's latest value of a field the block fills may be
-    # another item's; a release compiled before the compiler left those off still lists them
     unsure = hidden | tasks.each_filled(view.release.workflow, view.form_key)
-    shows = view.form["schema"].get("x-zm-show", [])
-    whose = tasks.groups_shown(view.release.workflow, shows)  # a person's groups go with the field
-    fields = [f for f in shows if whose.get(f, f) not in unsure]
+    page = tasks.on_page(view, hidden)
+    fields, reads = page.shows, page.reads
     defs = view.release.workflow.get("fields", {})
-    show = (
-        made_up
-        if made_up is not None
-        else await tasks.shown_values(ctx, view.case.id, fields, defs)
-        | await tasks.table_people(ctx, view, fields)
-    )
+    guarded = tasks.guarded_fields(view) if made_up is None and editable else []
+    rows: dict[str, Any] = {}
+    show = made_up or {}
+    watched: dict[str, WatchedOut | None] = {}
+    if made_up is None:
+        # read first, and all at once: what the page shows is from one moment, and whatever is saved
+        # from here on is newer
+        asked = sorted({*fields, *page.judged, *guarded})
+        rows, values = await tasks.newest_named(ctx, view.case.id, asked, defs)
+        show = {k: v for k, v in values.items() if k in fields}
+        show |= await tasks.table_people(ctx, view, fields)
+        fills = {*guarded} - view.hidden
+        drawn = show.keys() | reads
+        watched = {
+            k: WatchedOut(
+                id=r.id,
+                at=r.at,
+                by_name=r.by_name,
+                value=values[k] if k in fills or k not in drawn else None,
+            )
+            if (r := rows.get(k)) is not None
+            else None
+            for k in sorted({*page.judged} | fills)
+        }
+        if view.entries is not None:
+            watched[tasks.UNNAMED] = WatchedOut(id=view.entries, at=view.item.created, by_name=None)
     seeds = {
         k: p["x-zm-seed-from"]
         for k, p in view.form["schema"].get("properties", {}).items()
         if p.get("x-zm-seed-from") and p["x-zm-seed-from"] not in hidden
     }
     prefill: dict[str, Any] = {}
-    held: list[Any] = []
-    guarded = tasks.guarded_fields(view) if made_up is None and editable else []
-    if guarded:  # read first: whatever is saved from here on is newer
-        async with ctx.db.connect() as conn:
-            held = await tasks.newest(conn, view.case.id, guarded)
-    reads = tasks.read_elsewhere(view.form) - unsure
-    given: dict[str, Any] = {}
+    held = [rows[k] for k in guarded if k in rows]
+    given = {k: rows[k].value for k in sorted(reads & rows.keys())}
     locked: dict[str, Any] = {}
-    needs = {*seeds.values(), *tasks.starts_from(view.form), *reads}
+    needs = {*seeds.values(), *tasks.starts_from(view.form)}
     if needs and made_up is None:
         async with ctx.db.connect() as conn:
             found = await tasks.latest_values(conn, view.case.id, sorted(needs))
@@ -462,7 +504,6 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
         opens, locked = tasks.starting(view.form, found, unsure)
         prefill |= opens
-        given = {k: found[k] for k in sorted(reads & found.keys())}
     asked = draft = None
     came = returned.Returned()
     if made_up is None:
@@ -536,21 +577,29 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             )
             for c in await uniques.clashes_for(ctx, uid, view.unique, view.case.id)
         ]
+    kept_from = view.read_only_reason is not None and not saving and paused is None
+    drawable = list(dict.fromkeys([*fields, *page.judged]))  # a change of any is told by its name
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
         editable=editable,
         read_only_reason=tasks.UNSAVED if saving else paused or view.read_only_reason,
+        # one assigned from a field has no group to go back to
+        can_release=kept_from
+        and view.task.get("assignee") == str(uid)
+        and await reassign.goes_back_to(ctx, view.task["id"], lambda: reassign.kept_from(ctx, view))
+        is not None,
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
-        show_labels=tasks.field_labels(view.release.workflow, fields),
-        show_types=tasks.field_types(view.release.workflow, fields),
-        show_units=tasks.field_units(view.release.workflow, fields),
+        show_labels=tasks.field_labels(view.release.workflow, drawable),
+        show_types=tasks.field_types(view.release.workflow, drawable),
+        show_units=tasks.field_units(view.release.workflow, drawable),
         prefill=prefill,
         given=given | {k: v for k, v in limits.items() if k not in hidden},
         approval=approval,
         clashes=clashes,
         seen=seen,
+        watched=watched,
         delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
         draft=_draft_out(draft) if draft is not None else None,
         earlier=EarlierOut(**came.earlier.__dict__) if came.earlier else None,
@@ -630,7 +679,8 @@ async def submit_task(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> SubmitOut:
     """Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-    first result instead of submitting again. 202 "Taken; its details are being saved" when the
+    first result instead of submitting again, so keep the key until an answer comes. 202
+    "Taken; its details are being saved" when the
     engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
     details are still being saved" while another step of the case is in that state."""
     if not idempotency_key or len(idempotency_key) > 200:
@@ -640,10 +690,10 @@ async def submit_task(
         uid,
         task_id,
         body.values,
-        outcome=body.outcome,
         comment=body.comment,
-        reason=body.reason,
         seen=body.seen,
+        key=idempotency_key,
+        draft_version=body.draft_version,
     )
     if resolved is not None:  # a colleague's answer: it goes back to the owner, nothing is booked
         return SubmitOut(submission_id=None, status="resolved", case_id=None, release_version=None)
@@ -659,8 +709,12 @@ async def submit_task(
         idempotency_key=idempotency_key,
         draft_version=body.draft_version,
         seen=body.seen,
+        watched=body.watched,
+        replace_reason=body.replace_reason,
     )
-    taken = sub.status == "completed"
+    await delegation.covered(ctx, uid, task_id)
+    # `pending`: a repeat whose first is still on its way to the engine, or got no clear answer
+    taken = sub.status in ("pending", "completed")
     if taken:
         response.status_code = 202
     return SubmitOut(
@@ -668,13 +722,16 @@ async def submit_task(
         status=sub.status,
         case_id=sub.case_id,
         release_version=sub.release_version,
-        message=tasks.TAKEN if taken else None,
+        message={"pending": tasks.SENDING, "completed": tasks.TAKEN}.get(sub.status),
     )
 
 
 class ReassignIn(_Model):
     user_id: UUID | None = None
     """Who takes the step: someone who could do it. Leave out with `to_group`."""
+    user_ids: list[UUID] | None = Field(default=None, max_length=20)
+    """Instead of `user_id`: several people who could do it, only they may take it, and the first
+    to take it has it (issue 712). One alone is as `user_id`."""
     to_group: bool | None = None
     """Send the step back to its group (not for a step assigned from a person field)."""
     reason: str | None = None
@@ -685,6 +742,12 @@ class ReassignIn(_Model):
     later_steps: bool | None = None
     """Also change the person field the steps are assigned from, so the later steps it assigns go
     to them too. Off, the field stays as it is."""
+
+    @model_validator(mode="after")
+    def _one_way(self) -> "ReassignIn":
+        if self.user_ids and (self.user_id or self.to_group):
+            raise ValueError("Give the step to `user_ids`, to `user_id` or `to_group`: only one")
+        return self
 
 
 class NotMovedOut(_Model):
@@ -697,8 +760,10 @@ class NotMovedOut(_Model):
 class ReassignOut(_Model):
     task_id: str
     assignee: UUID | None
-    """Null: it went back to its group."""
+    """Null: it went back to its group, or to several people (`offered_to`)."""
     assignee_name: str | None
+    offered_to: list[str] = []
+    """The names of the several people who may take it now."""
     moved: list[str]
     """Every step that moved, this one first."""
     not_moved: list[NotMovedOut]
@@ -714,6 +779,12 @@ class CandidatesOut(PeopleOut):
     """The flow's policy asks for a reason."""
     has_group: bool = False
     """True: the step can go back to its group."""
+    away: dict[UUID, date] = {}
+    """Whoever of `people` is away today, and their last day."""
+    offered_to: list[str] = []
+    """The names of the several people it was given to, while nobody has taken it."""
+    holding: bool = False
+    """True: I may give it away only because I hold it, so no other step moves with it."""
 
 
 @routes.get("/tasks/{task_id}/assignee/candidates")
@@ -732,12 +803,16 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         reason_required=found.reason_required,
         has_group=found.has_group,
         waits_for=found.pickable.waits_for,
+        away={UUID(k): v for k, v in found.away.items()},
+        offered_to=found.offered_to,
+        holding=found.holding,
     )
 
 
 @routes.post("/tasks/{task_id}/assignee")
 async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
-    """Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+    """Hand an open step to someone else, to several people of whom the first to take it has it
+    (`user_ids`), or back to its group (`to_group`): it leaves the
     current person's inbox and the case's activity records who did it and why. Only this step
     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
@@ -753,11 +828,13 @@ async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: Use
         reason=body.reason,
         others=body.task_ids or [],
         later_steps=bool(body.later_steps),
+        several=body.user_ids or [],
     )
     return ReassignOut(
         task_id=done.task_id,
         assignee=UUID(done.assignee) if done.assignee else None,
         assignee_name=done.assignee_name,
+        offered_to=done.offered_to,
         moved=done.moved,
         not_moved=[NotMovedOut(**n.__dict__) for n in done.not_moved],
     )
@@ -829,6 +906,8 @@ class TeamTaskOut(TaskItem):
     """How long the step has been open."""
     can_take: bool = False
     """Nobody holds it and the flow's policy lets me take it (issue 501)."""
+    offered_to: list[str] = []
+    """Nobody holds it: the names of the several people it was given to (issue 712)."""
 
 
 @routes.get("/team/tasks")
@@ -838,6 +917,11 @@ async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
     found = await delegation.team_tasks(ctx, uid)
     items = await business_codes.on_tasks(ctx, uid, [t.item for t in found])
     return [
-        TeamTaskOut(**item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
+        TeamTaskOut(
+            **item.__dict__,
+            age_hours=t.age_hours,
+            can_take=t.can_take,
+            offered_to=list(t.offered_to),
+        )
         for t, item in zip(found, items, strict=True)
     ]

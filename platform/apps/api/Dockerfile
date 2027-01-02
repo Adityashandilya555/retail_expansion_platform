@@ -27,6 +27,6 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONPATH="/app/apps/api/src:/app/apps/worker/s
 EXPOSE 8000
 # Railway injects $PORT; compose and local runs use 8000.
 # --no-access-log: zm_api.logs writes the one JSON line per request (#21).
-# --forwarded-allow-ips: take the client IP from Railway's X-Forwarded-For (only its edge reaches
-# this port), so the /auth/workspace rate limit (#22) counts per visitor, not per proxy.
+# --forwarded-allow-ips: trust Railway's X-Forwarded-* (only its edge reaches this port), for the
+# scheme and the logs. The limits per visitor read X-Real-IP on Railway: zm_api.visitor.
 CMD ["sh", "-c", "exec uvicorn zm_api.main:app --host 0.0.0.0 --port ${PORT:-8000} --no-access-log --forwarded-allow-ips '*'"]

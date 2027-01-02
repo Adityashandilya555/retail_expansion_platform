@@ -1,6 +1,6 @@
 import { ACCENTS, PRESETS } from "@zm/ui";
 import { expect, test } from "vitest";
-import { blocks, layouts } from "./registry";
+import { blocks, fits, layouts } from "./registry";
 
 // catalogue.json (#37) is generated here, from the registry: every layout with its region rules and
 // every registered version of every block with its props schema, plus the theme presets and accents
@@ -12,12 +12,11 @@ const sorted = <T>(record: Record<string, T>) => Object.entries(record).sort(([a
 
 test("catalogue.json is the registry's layouts and blocks, and the presets and accents", async () => {
   const versions = sorted(blocks).map(([name, vs]) => [name, Object.values(vs).map((e) => e.manifest)] as const);
-  const fits = (region: string) => versions.filter(([, ms]) => ms.some((m) => m.regions.includes(region))).map(([name]) => name);
   const catalogue = {
     layouts: Object.fromEntries(
       sorted(layouts).map(([name, { manifest }]) => [
         name,
-        { ...manifest, regions: manifest.regions.map((r) => ({ ...r, allowed_blocks: fits(r.key) })) },
+        { ...manifest, regions: manifest.regions.map((r) => ({ ...r, allowed_blocks: versions.filter(([, ms]) => ms.some((m) => fits(m, r))).map(([block]) => block) })) },
       ]),
     ),
     blocks: Object.fromEntries(versions.map(([name, ms]) => [name, Object.fromEntries(ms.map((m) => [m.version, m]))])),

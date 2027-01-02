@@ -15,7 +15,16 @@ from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release, document
 from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
-from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
+from zm_schema.approvals import (
+    END,
+    approver_levels,
+    manager_var,
+    needed_by,
+    points,
+    step_ids,
+    step_name,
+    up_var,
+)
 from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
 from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, limit_var, reads_today, turns_on
 from zm_schema.formula import parse, references
@@ -475,6 +484,23 @@ def unruled_node(stage_key: str) -> str:
     return f"unruled_{stage_key}"
 
 
+def pass_var(point: str) -> str:
+    """Issue 844: the definition (process version) whose waiting point `point` a case may pass:
+    a stage's key, or `END`."""
+    return f"zm_pass_{point}"
+
+
+def hold_node(point: str) -> str:
+    """Where a case waits, directly before stage `point` starts or its flow ends (`END`), while an
+    approval it missed is asked for (issue 844)."""
+    return f"hold_{point}"
+
+
+def hold_rule_node(stage_key: str) -> str:
+    """The same before the stage's `run_if`, when that reads what the approver fills in."""
+    return f"holdrule_{stage_key}"
+
+
 GATE_TURN = "zm_gate"
 """Issue 546: a counter of the process that holds the gates, raised by everything a gate waits
 for. Two triggers met at the same moment would each see only their own mark, and no gate would
@@ -580,8 +606,6 @@ class _Compiler:
     def __init__(self, wf: WorkflowV1, client_slug: str, doc: dict) -> None:
         self.wf = wf
         self.calendar = wf.org.calendar or Calendar()
-        # issue 506: a flow whose steps can't be handed on by hand compiles as before
-        self.grants = any(f.escalate_action != "note" for f in wf.flows)
         self.doc = doc
         """`wf` as JSON, for the rules shared with the API (`zm_schema.approvals.step_name`)."""
         self.slug = client_slug
@@ -878,8 +902,8 @@ class _Compiler:
         """`due` and `timeouts` for a user task (#219). Every expression is built from ids that
         passed validation, never from author text (#213): groups and field keys are re-checked.
         `groups`: the task's own candidate groups, which a `reassign` removes. Whoever was given
-        the step by hand before (`GRANT`) keeps it: their group stays, and a person is offered the
-        step beside them instead of holding it."""
+        the step by hand before (`GRANT`) keeps it: their group or they themselves (issue 712) stay,
+        and a person is offered the step beside them instead of holding it."""
         if sla is None:
             return {}
         due = (
@@ -931,17 +955,15 @@ class _Compiler:
                 for k, (gk, g) in enumerate(links):
                     call = "deleteCandidateGroup" if gk == "group" else "deleteCandidateUser"
                     arg = f"'{g}'" if gk == "group" else g
-                    drop = f"task.{call}({arg})"
-                    if self.grants and gk == "group":
-                        theirs = f"{GRANTED} != null && {GRANTED}.contains(',{g},')"
-                        drop = f"{theirs} ? null : {drop}"
-                    drop = f"${{{drop}}}"
+                    it = f"',{g},'" if gk == "group" else f"','.concat({g}).concat(',')"
+                    theirs = f"{GRANTED} != null && {GRANTED}.contains({it})"
+                    drop = f"${{{theirs} ? null : task.{call}({arg})}}"
                     timeouts.append((f"{eid}_del{k}", when, drop))
                 eid += "_add"
             if kind == "user":
                 call = "setAssignee" if e.action == "reassign" else "addCandidateUser"
                 give = f"task.{call}({who})"
-                if self.grants and e.action == "reassign":
+                if e.action == "reassign":
                     offer = f"empty {who} ? null : task.addCandidateUser({who})"
                     give = f"{GRANTED} == null ? {give} : ({offer})"
                 timeouts.append((eid, when, f"${{{give}}}"))
@@ -957,6 +979,7 @@ class _Compiler:
 
     def main(self, flow: Flow) -> Proc:
         key = process_key(self.slug, flow.key)
+        flow_doc = next(f for f in self.doc["flows"] if f["key"] == flow.key)
         starters: list[str] = []
         for p in flow.start.performers:
             if isinstance(p, LevelPerformer):
@@ -979,6 +1002,7 @@ class _Compiler:
                 ("start", set_var("stage", "Created")),
                 ("start", set_var("case_status", "open")),
                 *self.gate_start(flow.stages),
+                *self.let_on(points(self.doc, flow_doc)),
             ],
         )
         early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
@@ -994,6 +1018,8 @@ class _Compiler:
             last = SIDES_DONE
         if sides and self.escalates(flow):  # its message goes to the process the step is in
             self.escalation(p)
+        if END in points(self.doc, flow_doc):
+            last = self.hold(p, hold_node(END), END, [last])
         p.flow(
             last,
             End(
@@ -1026,6 +1052,58 @@ class _Compiler:
             + [v for v in map(limit_var, self.wf.limits) if v in rule_fields]  # issue 494
         )
         return p
+
+    @staticmethod
+    def let_on(points: Iterable[str]) -> list[tuple[str, str]]:
+        """Issue 844: a case that starts on this release has missed none of its approvals, so it
+        passes every waiting point. A move changes the definition, which closes them all until the
+        API has checked the case (`zm_api.missing_approvals.let_on`)."""
+        here = "execution.getProcessDefinitionId()"
+        return [("start", f"${{execution.setVariable('{pass_var(k)}', {here})}}") for k in points]
+
+    @staticmethod
+    def hold(p: Proc, node: str, point: str, sources: Iterable[str] = ()) -> str:
+        """The waiting point `node` (issue 844), reached from `sources`."""
+        ok = f"execution.getVariable('{pass_var(point)}') == execution.getProcessDefinitionId()"
+        p.node(node, "until", "Approval missing", condition=f"${{{ok}}}")
+        for s in sources:
+            p.flow(s, node)
+        return node
+
+    def holds(self, p: Proc, stages: Sequence[Stage | SubflowUse]) -> None:
+        """Issue 844: a waiting point before each stage an approval names (`needed_by`), however the
+        case comes to it. One before its `run_if` too, when that reads what the approver fills."""
+        docs = [s.model_dump(mode="json", by_alias=True, exclude_unset=True) for s in stages]
+        for k, ids in needed_by(docs).items():
+            s = next(s for s in stages if s.key == k)
+            before = [(hold_node(k), f"call_{k}")]
+            if isinstance(s, Stage) and s.run_if is not None:
+                read = fields_read(s.run_if)
+                links = [
+                    link
+                    for x in stages
+                    if isinstance(x, Stage)
+                    for t in _tasks(x)
+                    if t.approval
+                    for aid, link in zip(self.approval_ids(t), t.approval.chain, strict=True)
+                    if aid in ids
+                ]
+                fills = {
+                    f
+                    for link in links
+                    for f in (
+                        *self.filled(self.form_fields(link.form)),
+                        *self.counts(link.form, read),
+                    )
+                }
+                if fills & set(read):
+                    before.append((hold_rule_node(k), f"run_{k}"))
+            for node, target in before:
+                self.hold(p, node, k)
+                for f in p.flows:
+                    if f["tgt"] == target:
+                        f["tgt"] = node
+                p.flow(node, target)
 
     @staticmethod
     def gate_start(stages: Sequence[Stage | SubflowUse]) -> list[tuple[str, str]]:
@@ -1231,6 +1309,7 @@ class _Compiler:
                 p.flow(f"ran_{k}" if k in guarded else f"call_{k}", f"split_{k}")
             for nxt in succs[k]:
                 p.flow(out(k), inn(nxt))
+        self.holds(p, stages)
         last = out(sinks[0])
         if len(sinks) > 1:
             last = p.node("join_end", "par")
@@ -1359,11 +1438,13 @@ class _Compiler:
         key = subflow_process_key(self.slug, sub_key)
         p = Proc(key, sub.name, startable=False)
         listeners = self.gate_start(sub.stages)
+        ok = self.let_on(needed_by(self.doc["subflows"][sub_key]["stages"]))
         if listeners:  # a use that runs again starts with the marks its last run left the case
             names = {f"m_{k}" for s in sub.stages if gated(s) for k in after_keys(s.after)}
             listeners += [
                 ("start", f"${{execution.setVariable('{n}', null)}}") for n in sorted(names)
             ]
+        listeners += ok
         p.node("start", "start", "Start", **({"listeners": listeners} if listeners else {}))
         last = self.wire(p, key, sub.stages, in_sub=True)
         p.flow(last, End("Done"), hint="done")
@@ -1533,7 +1614,11 @@ class _Compiler:
             **({"interrupting": True} if exits else {}),
         )
         if exits:
-            p.flow(start, self.rejected("close_case" if exits == "case" else "end_stage"))
+            # issue 753: as a job. Operaton 2.2.2 fails with a NullPointerException when a write of
+            # variables ends the process they are written to (PvmExecutionImpl.dispatchScopeEvents)
+            end = self.rejected("close_case" if exits == "case" else "end_stage")
+            assert isinstance(end, End)
+            p.flow(start, replace(end, async_before=True))
             p.scope = outer
             return
         end = p.node(watch_end(w.key), "end", "Done")
@@ -2491,7 +2576,8 @@ UNASSIGN = (
 """Leaves a step with no holder. `task.setAssignee(null)` doesn't: an expression passes null as
 an empty string, and a step held by "" is in nobody's list (#516)."""
 GRANT = "zm_granted"
-"""Issue 506: the task's own variable naming the groups a person gave it to by hand, as `,a,b,`;
+"""Issue 506: the task's own variable naming whom a person gave it to by hand, as `,a,b,`: groups,
+or the ids of several people (issue 712);
 null or absent when nobody did, or when it was given to one person since."""
 GRANTED = f"task.getVariableLocal('{GRANT}')"
 DORMANT = "P3650D"

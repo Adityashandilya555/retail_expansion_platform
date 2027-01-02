@@ -135,6 +135,7 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(reconcile.working_days, "follow_dates", _no_escalations)
     monkeypatch.setattr(reconcile.working_days, "adjust", _no_escalations)
     monkeypatch.setattr(reconcile.working_days, "follow_holidays", _no_escalations)
+    monkeypatch.setattr(reconcile.more_time, "follow", _no_escalations)
     return seen
 
 
@@ -169,10 +170,19 @@ def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append(ctx.slug)
         return Counter()
 
+    async def fake_sweep(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(f"sweep:{ctx.slug}")
+        return Counter()
+
     monkeypatch.setattr(reconcile.org_moves, "follow", fake_follow)
     monkeypatch.setattr(reconcile.org_moves, "finish", fake_finish)
     monkeypatch.setattr(reconcile.unreachable, "announce", _quiet)  # #423: its own tests
+    monkeypatch.setattr(reconcile.attention, "announce", _quiet)  # issue 756: its own tests
+    monkeypatch.setattr(reconcile.untaken, "announce", _quiet)  # issue 712: its own tests
     monkeypatch.setattr(reconcile.barred, "fall_back", _quiet)  # issue 503: its own tests
+    monkeypatch.setattr(
+        reconcile.missing_approvals, "sweep", fake_sweep
+    )  # issue 844: its own tests
     return seen
 
 
@@ -257,7 +267,9 @@ def test_one_clients_failure_doesnt_stop_the_others(
     assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
     # steps older releases created since follow the moves (#422), then every plan is applied
     # (#332): a publish's task moves are retried
-    assert tasks_moved == ["follow:pilot", "pilot", "follow:qsr", "qsr"]
+    # issue 844: and the sites that wait for an approval are looked at, last
+    steps = ["follow:{}", "{}", "sweep:{}"]
+    assert tasks_moved == [x.format(slug) for slug in ("pilot", "qsr") for x in steps]
     assert FakeResolver.closed
 
 
@@ -296,6 +308,7 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch.setattr(reconcile.working_days, "follow_dates", _no_escalations)
     monkeypatch.setattr(reconcile.working_days, "adjust", _no_escalations)
     monkeypatch.setattr(reconcile.working_days, "follow_holidays", _no_escalations)
+    monkeypatch.setattr(reconcile.more_time, "follow", _no_escalations)
 
     out = asyncio.run(reconcile.reconcile_all())
     assert out == {"pilot": Counter(sent=2), "qsr": Counter(mirrored=1)}

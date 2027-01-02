@@ -552,7 +552,7 @@ class _Case:
         self, own: Collection[str], values: Mapping[str, Any]
     ) -> AsyncIterator[one_value.Told]:
         """Every stage of the case gets the values two steps fill, as `one_value` does it."""
-        both = one_value.shared(self.release.routing_vars)
+        both = one_value.shared(self.release.routing_vars, self.workflow)
         sent = {k: v for k, v in values.items() if k in both}
         nested, told = bool(self.workflow.get("subflows")), one_value.Told()
         for instance in own:
@@ -1431,6 +1431,8 @@ def _step_policy(
 
     stage_names = {s["key"]: s["name"] for s in stages}
     out = [f"A step that isn't one's own is {who(policy.get('by', 'level_above'))}."]
+    if policy.get("holder"):
+        out.append("Whoever holds a step may give it to others who could do it.")
     for x in policy.get("exceptions") or []:
         what = {"approvals": "approvals", "work": "work"}.get(x.get("only") or "", "steps")
         if x.get("step"):

@@ -232,3 +232,19 @@ def test_a_connection_waits_until_it_is_set_and_tested(monkeypatch: pytest.Monke
     assert look()[0].message == failed.message and look()[0].id != failed.id
     test(True, "answered 405")
     assert look() == []
+
+
+@pytest.mark.parametrize(
+    ("advice", "stage", "stops"),
+    [(False, "rehearsal", "release"), (False, "live", "publish"), (True, "rehearsal", None),
+     (True, "live", None)],
+)  # fmt: skip
+def test_only_a_silent_overwrite_holds_up_going_live(
+    advice: bool, stage: str, stops: str | None
+) -> None:
+    """Issue 644: the check has both, those nobody is asked about and those that only advise."""
+    gap = Gap("value_overwrite", "warning", "flows[0]", "m", "add_field", advice=advice)
+    [found] = decide([gap], Kept(), stage)
+    assert found.stops == stops
+    [set_to_stop] = decide([gap], Kept({"value_overwrite": "stop"}), stage)
+    assert set_to_stop.stops == stops

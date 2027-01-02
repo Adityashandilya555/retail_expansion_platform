@@ -1,4 +1,4 @@
-import { Center, Loader, Menu } from "@mantine/core";
+import { Button, Center, Loader, Menu, Stack, Text } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
 import { Bot, Building2, FilePen, UserPlus } from "lucide-react";
@@ -60,7 +60,14 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
   if (!owner.data) {
     return (
       <Center mih="100vh">
-        <Loader aria-label="Signing in" />
+        {owner.isError ? (
+          <Stack align="center">
+            <Text>Can't reach Z-Matrix right now.</Text>
+            <Button onClick={() => void owner.refetch()}>Retry</Button>
+          </Stack>
+        ) : (
+          <Loader aria-label="Signing in" />
+        )}
       </Center>
     );
   }

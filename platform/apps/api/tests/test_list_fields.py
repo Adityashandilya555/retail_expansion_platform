@@ -155,6 +155,8 @@ class Conn:
 
     async def execute(self, stmt: Any, params: Any = None) -> Any:
         sql = str(stmt)
+        if "operaton.act_hi_actinst" in sql:  # when stages ended (issue 710)
+            return []
         if "from app.case_values" in sql:
             assert "order by case_id, field, at desc, id desc" in sql  # the latest one
             self.reads.append(params)

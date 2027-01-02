@@ -24,9 +24,11 @@ A completion is never applied twice. A submission has one row per `Idempotency-K
 submission, and the engine completes a task once. A lost answer is read from the task's history."""
 
 import copy
+import json
+import logging
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -39,6 +41,8 @@ from zm_api.errors import Conflict, NotFound
 from zm_api.operaton import OperatonError
 from zm_api.uniques import HANDED_ON
 from zm_compiler import GRANT
+
+_log = logging.getLogger("zm_api.handovers")
 
 SUBMITTED = "This step was already submitted"
 CHANGED = "This step changed hands just now. Look at it again"
@@ -79,6 +83,24 @@ def on(ctx: ClientContext, held: AsyncConnection) -> ClientContext:
     return within
 
 
+class _Reading:
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[AsyncConnection]:
+        yield self._conn
+
+
+def reading(ctx: ClientContext, conn: AsyncConnection) -> ClientContext:
+    """`ctx` for what only reads within the open transaction of `conn`, on that connection and not
+    a second one (#749). The transaction and its locks go on; there is no `begin`: whatever writes
+    can't run on it. One read at a time."""
+    within = copy.copy(ctx)
+    object.__setattr__(within, "db", _Reading(conn))
+    return within
+
+
 async def refuse_if_moved(
     ctx: ClientContext,
     task: Mapping[str, Any],
@@ -113,6 +135,157 @@ def grant_of(groups: Iterable[str], before: str | None = None) -> str:
     """The grant to `groups`, beside those of `before`."""
     found = {g for g in (before or "").split(",") if g} | set(groups)
     return f",{','.join(sorted(found))},"
+
+
+Links = dict[str, set[str]]
+"""The groups (`groupId`) and people (`userId`) a step is offered to."""
+
+
+async def links_of(ctx: ClientContext, task_id: str) -> Links:
+    links = await ctx.operaton.identity_links(task_id)
+    return {k: {x[k] for x in links if x.get(k)} for k in ("groupId", "userId")}
+
+
+def but(links: Links, without: Links) -> Links:
+    return {k: v - without[k] for k, v in links.items()}
+
+
+async def offer(ctx: ClientContext, task_id: str, links: Links) -> None:
+    for group in sorted(links["groupId"]):
+        await ctx.operaton.add_candidate_group(task_id, group)
+    for user in sorted(links["userId"]):
+        await ctx.operaton.add_candidate_user(task_id, user)
+
+
+async def withdraw(ctx: ClientContext, task_id: str, links: Links) -> None:
+    for group in sorted(links["groupId"]):
+        await ctx.operaton.delete_candidate_group(task_id, group)
+    for user in sorted(links["userId"]):
+        await ctx.operaton.delete_candidate_user(task_id, user)
+
+
+GIVEN = "zm_given"
+"""Issue 712: the task's own variable while a supervisor has given it to several people: who it was
+offered to before and the `GRANT` it had, and `to`, everyone it was given to since:
+`{"groupId", "userId", "granted", "to"}` as JSON."""
+
+
+@dataclass(frozen=True)
+class First:
+    """What `GIVEN` says."""
+
+    links: Links
+    granted: str | None
+    to: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Offer:
+    """Who may take a step, and what is noted of it."""
+
+    links: Links
+    granted: str | None
+    first: First | None = None
+
+    def _before(self) -> tuple[Links, str | None]:
+        """Who had it before it was given to several, with whoever a deadline or an escalation has
+        offered it to since. A group handed the step by hand since keeps it past a deadline."""
+        if self.first is None:
+            return self.links, self.granted
+        first, groups = self.first, self.links["groupId"]
+        links = {
+            "groupId": first.links["groupId"] | groups,
+            "userId": first.links["userId"] | (self.links["userId"] - first.to),
+        }
+        by_hand = {g for g in groups if f",{g}," in (self.granted or "")}
+        return links, grant_of(by_hand, first.granted) if by_hand else first.granted
+
+    def to_several(self, people: Iterable[str]) -> "Offer":
+        """Offered to `people` alone, who keep it past a later deadline."""
+        them = frozenset(people)
+        links, granted = self._before()
+        first = First(links, granted, them | (self.first.to if self.first else frozenset()))
+        return Offer({"groupId": set(), "userId": set(them)}, grant_of(them), first)
+
+    def back(self) -> "Offer":
+        """Offered as before it was given to several; itself when it wasn't."""
+        return self if self.first is None else Offer(*self._before())
+
+
+async def first_of(ctx: ClientContext, task_id: str) -> First | None:
+    value = await ctx.operaton.task_variable(task_id, GIVEN)
+    if not value:
+        return None
+    kept = json.loads(value)
+    links = {k: set(kept[k]) for k in ("groupId", "userId")}
+    return First(links, kept["granted"], frozenset(kept["to"]))
+
+
+async def note_first(ctx: ClientContext, task_id: str, first: First | None) -> None:
+    value = None
+    if first is not None:
+        kept: dict[str, Any] = {k: sorted(v) for k, v in first.links.items()}
+        value = json.dumps(kept | {"granted": first.granted, "to": sorted(first.to)})
+    await ctx.operaton.set_task_local(task_id, {GIVEN: value})
+
+
+_GIVEN_TO = text(
+    "select v.task_id_ as task_id, array_agg(u.name order by u.name) as names"
+    " from operaton.act_ru_variable v"
+    " join operaton.act_ru_identitylink l on l.task_id_ = v.task_id_ and l.type_ = 'candidate'"
+    " join app.users u on u.id::text = l.user_id_"
+    " where v.name_ = :name and v.text_ is not null and v.task_id_ = any(:ids) group by v.task_id_"
+)
+
+
+async def given_to(ctx: ClientContext, task_ids: Iterable[str]) -> dict[str, list[str]]:
+    """The names of those who may take each of these steps that was given to several people."""
+    if not (ids := list(task_ids)):
+        return {}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(_GIVEN_TO, {"name": GIVEN, "ids": ids})
+        return {r.task_id: list(r.names) for r in rows.all()}
+
+
+async def offer_of(ctx: ClientContext, task_id: str) -> Offer:
+    links = await links_of(ctx, task_id)
+    return Offer(links, await granted(ctx, task_id), await first_of(ctx, task_id))
+
+
+async def change_offer(ctx: ClientContext, task_id: str, now: Offer, want: Offer) -> None:
+    """From `now` to `want`: `GRANT` before the links, so a deadline that fires in between leaves
+    them alone, and offered before withdrawn, so it is never out of everyone's reach. Who had it
+    before is noted first and forgotten last: cut short, it is still known."""
+    if want.first is not None and want.first != now.first:
+        await note_first(ctx, task_id, want.first)
+    if want.granted != now.granted:
+        await grant(ctx, task_id, want.granted)
+    await offer(ctx, task_id, but(want.links, now.links))
+    await withdraw(ctx, task_id, but(now.links, want.links))
+    if want.first is None and now.first is not None:
+        await note_first(ctx, task_id, None)
+
+
+async def offer_as_before(ctx: ClientContext, task_id: str) -> None:
+    """Undo that it was given to several people, before it is let go."""
+    now = await offer_of(ctx, task_id)
+    await change_offer(ctx, task_id, now, now.back())
+
+
+async def hand_to_one(ctx: ClientContext, task_id: str, user_id: str) -> None:
+    """Give the step to one person, within `handing`: nobody else was given it by hand any more, and
+    a release offers it as it was before several were. The offer first: cut short, whoever had the
+    step has it still, and it is offered as before."""
+    now = await offer_of(ctx, task_id)
+    try:
+        await change_offer(ctx, task_id, now, replace(now.back(), granted=None))
+        await ctx.operaton.hand(task_id, user_id)
+    except BaseException:
+        try:
+            await change_offer(ctx, task_id, await offer_of(ctx, task_id), now)
+        except Exception:
+            _log.exception("couldn't offer task %s as before", task_id)
+        raise
 
 
 @dataclass(frozen=True)
@@ -176,10 +349,13 @@ async def handing(
             raise
 
 
-async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None) -> None:
+async def cancel(
+    conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None
+) -> list[str]:
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
-    submission, for one that finds its own step handed on: the new holder may have sent theirs."""
+    submission, for one that finds its own step handed on: the new holder may have sent theirs.
+    Returns the steps' keys."""
     rows = (
         await conn.execute(
             text(
@@ -195,6 +371,7 @@ async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | No
     for row in rows:
         await uniques.release(conn, row.id)  # what it accepted; its own values while it may land
         await step_drafts.keep(conn, row)
+    return [row.task_def_key for row in rows]
 
 
 async def settled(conn: AsyncConnection, task_id: str, only: UUID | None = None) -> None:
