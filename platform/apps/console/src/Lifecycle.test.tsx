@@ -27,7 +27,7 @@ const client = (status: ClientDetail["status"]): ClientDetail => ({
 
 afterEach(() => vi.unstubAllGlobals());
 
-function draw(status: ClientDetail["status"], answer: (path: string) => Response = () => json(client("ready")), paused: ClientDetail["pause"] = null) {
+function draw(status: ClientDetail["status"], answer: (path: string) => Response = () => json(client("ready")), paused: ClientDetail["pause"] = null, more: Partial<ClientDetail> = {}) {
   const sent: { path: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -41,7 +41,7 @@ function draw(status: ClientDetail["status"], answer: (path: string) => Response
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={["/clients/x"]}>
         <Routes>
-          <Route path="/clients/x" element={<Lifecycle client={{ ...client(status), pause: paused }} />} />
+          <Route path="/clients/x" element={<Lifecycle client={{ ...client(status), pause: paused, ...more }} />} />
           <Route path="/" element={<p>Clients list</p>} />
         </Routes>
       </MemoryRouter>
@@ -89,19 +89,46 @@ test("a client being resumed has no second Resume", () => {
   expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
 });
 
-test("Delete needs the slug typed, then queues the delete and goes back to the list", async () => {
-  const { sent, user } = draw("ready", () => json(client("deleting"), 202));
+test("Delete of a client that was never live needs the slug and a reason, and goes back to the list", async () => {
+  const { sent, user } = draw("ready", () => json(client("deleting"), 202), null, { stage: "rehearsal" });
   await user.click(screen.getByRole("button", { name: "Delete client" }));
   const dialog = await screen.findByRole("dialog", { name: "Delete Pilot?" });
   const go = within(dialog).getByRole("button", { name: "Delete for good" });
   await user.type(within(dialog).getByLabelText("Type pilot to confirm"), "pilo");
   expect((go as HTMLButtonElement).disabled).toBe(true);
   await user.type(within(dialog).getByLabelText("Type pilot to confirm"), "t");
+  expect((go as HTMLButtonElement).disabled).toBe(true);
+  await user.type(within(dialog).getByLabelText(/^Reason/), "A try-out");
   expect((go as HTMLButtonElement).disabled).toBe(false);
   await expectNoAxeViolations();
   await user.click(go);
-  await waitFor(() => expect(sent).toEqual([{ path: `/owner/clients/${ID}/delete`, body: { confirm: "pilot" } }]));
+  await waitFor(() => expect(sent).toEqual([{ path: `/owner/clients/${ID}/delete`, body: { confirm: "pilot", reason: "A try-out" } }]));
   expect(await screen.findByText("Clients list")).toBeDefined();
+});
+
+const DELETION = { reason: "They closed", by_name: "Ben", asked_at: "2027-01-03T09:00:00Z", due_at: "2027-01-10T09:00:00Z", waits_for: null };
+
+test("a live client is deleted after a week, and the page says so", async () => {
+  const { sent, user } = draw("ready", () => json(client("revoked"), 202));
+  await user.click(screen.getByRole("button", { name: "Delete client" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Delete Pilot?" }));
+  expect(dialog.getByText(/In seven days this removes, for good/)).toBeDefined();
+  await user.type(dialog.getByLabelText(/^Reason/), "They closed");
+  await user.type(dialog.getByLabelText("Type pilot to confirm"), "pilot");
+  await user.click(dialog.getByRole("button", { name: "Delete in seven days" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(screen.queryByText("Clients list")).toBeNull(); // its page stays, with the way back
+});
+
+test("until it is deleted, its page says who asked and why, and anyone may keep it", async () => {
+  const { sent, user } = draw("revoked", () => json(client("revoked"), 202), pause(), { deletion: { ...DELETION, waits_for: "There is no copy yet" } });
+  expect(screen.getByText(/^Pilot is deleted on/)).toBeDefined();
+  expect(screen.getByText(/Ben asked for it on .*They closed/)).toBeDefined();
+  expect(screen.getByText("It is due, and waits: There is no copy yet.")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  await expectNoAxeViolations();
+  await user.click(screen.getByRole("button", { name: "Keep this client" }));
+  await waitFor(() => expect(sent.map((s) => s.path)).toEqual([`/owner/clients/${ID}/delete/cancel`]));
 });
 
 test("a client being deleted shows only that, with no buttons", () => {

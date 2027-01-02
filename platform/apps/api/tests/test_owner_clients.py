@@ -472,17 +472,17 @@ def test_delete_needs_the_slug_typed_and_queues_the_delete_step_alone(api: TestC
     url = f"/owner/clients/{client['id']}"
     ready(client["id"])
 
-    wrong = api.post(f"{url}/delete", json={"confirm": "nope"})
+    wrong = api.post(f"{url}/delete", json={"confirm": "nope", "reason": "Closed"})
     assert wrong.status_code == 422 and wrong.json()["errors"][0]["path"] == "/confirm"
     assert api.get(url).json()["status"] == "ready"
 
     cache = cache_overview(api)
-    queued = api.post(f"{url}/delete", json={"confirm": client["slug"]})
+    queued = api.post(f"{url}/delete", json={"confirm": client["slug"], "reason": "Closed"})
     assert queued.status_code == 202, queued.text
     body = queued.json()
     assert body["status"] == "deleting" and cache.answer is None
     assert [(s["step"], s["status"]) for s in body["steps"]] == [("delete", "pending")]
-    again = api.post(f"{url}/delete", json={"confirm": client["slug"]})
+    again = api.post(f"{url}/delete", json={"confirm": client["slug"], "reason": "Closed"})
     assert again.status_code == 409
     assert api.post(f"{url}/revoke", json={"reason": "x"}).status_code == 409  # a delete is final
 
@@ -497,7 +497,10 @@ def test_delete_waits_for_a_running_provisioning_step(api: TestClient) -> None:
             id=client["id"],
         )
     )
-    refused = api.post(f"/owner/clients/{client['id']}/delete", json={"confirm": client["slug"]})
+    refused = api.post(
+        f"/owner/clients/{client['id']}/delete",
+        json={"confirm": client["slug"], "reason": "Closed"},
+    )
     assert refused.status_code == 409
     assert api.get(f"/owner/clients/{client['id']}").json()["status"] == "provisioning"
 
@@ -507,4 +510,4 @@ def test_lifecycle_routes_404_for_an_unknown_client(api: TestClient) -> None:
     url = f"/owner/clients/{uuid.uuid4()}"
     assert api.post(f"{url}/revoke", json={"reason": "x"}).status_code == 404
     assert api.post(f"{url}/resume").status_code == 404
-    assert api.post(f"{url}/delete", json={"confirm": "x"}).status_code == 404
+    assert api.post(f"{url}/delete", json={"confirm": "x", "reason": "Closed"}).status_code == 404

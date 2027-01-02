@@ -34,7 +34,15 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import checks, registry, releases, second_step, templates
+from zm_api import (
+    checks,
+    client_deletion,
+    client_log,
+    registry,
+    releases,
+    second_step,
+    templates,
+)
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -212,6 +220,8 @@ class PauseOut(BaseModel):
 
 class ClientDetail(ClientOut):
     pause: PauseOut | None = None
+    deletion: client_deletion.DeletionOut | None = None
+    """It is going to be deleted (issue 704)."""
     steps: list[StepOut]
     releases: list[ReleaseOut]
     """Newest first."""
@@ -356,6 +366,7 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
     return ClientDetail(
         **row,
         pause=next((PauseOut(**p) for p in pause.mappings()), None),
+        deletion=await client_deletion.waiting(conn, client_id),
         steps=[StepOut(**s) for s in steps.mappings()],
         releases=[ReleaseOut(**r) for r in releases.mappings()],
         engine_history=engine_history(history) if history else None,
@@ -855,6 +866,7 @@ async def insert_client(conn: AsyncConnection, body: ClientIn, by: UUID) -> Clie
         ),
         {"id": client_id, "steps": list(STEPS)},
     )
+    await client_log.add(conn, client_id, "created", by)
     return await _detail(conn, client_id)
 
 
@@ -921,6 +933,8 @@ async def requeue(conn: AsyncConnection, client_id: UUID) -> str:
 class DeleteIn(BaseModel):
     confirm: str
     """The client's slug, typed by the owner: a delete removes everything and can't be undone."""
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    """Kept in the log, and in the mail to every owner; the client never sees it."""
 
 
 class PauseIn(BaseModel):
@@ -953,6 +967,7 @@ async def revoke_client(
         detail = await _detail(conn, client_id)  # 404 for an unknown one
         if paused.first() is None:
             raise Conflict("Only a ready client can be paused")
+        await client_log.add(conn, client_id, "paused", owner.owner_id, body.reason)
     # this process at once; other API processes within the resolver's row TTL (60 s)
     request.app.state.resolver.forget(detail.slug)
     forget_overview(request)
@@ -963,6 +978,12 @@ async def revoke_client(
 async def resume_client(client_id: UUID, owner: OwnerCtx, request: Request) -> ClientDetail:
     """The worker moves every date by the length of the pause, then turns access back on."""
     async with _platform(request).begin() as conn:
+        # locked as a delete locks it: one asked for at this moment is seen here, or sees this
+        await conn.execute(
+            text("select 1 from platform.clients where id = :id for update"), {"id": client_id}
+        )
+        if await client_deletion.waiting(conn, client_id) is not None:
+            raise Conflict("This client is going to be deleted: cancel that, and it goes on")
         resumed = await conn.execute(
             text(
                 # inserted when it was paused from before issue 732, during its deploy
@@ -978,11 +999,12 @@ async def resume_client(client_id: UUID, owner: OwnerCtx, request: Request) -> C
         detail = await _detail(conn, client_id)  # 404 for an unknown one
         if resumed.first() is None:
             raise Conflict("This client isn't paused, or is being resumed already")
+        await client_log.add(conn, client_id, "resumed", owner.owner_id)
     return detail
 
 
 @routes.post("/clients/{client_id}/release", status_code=202, dependencies=[second_step.Confirmed])
-async def release_client(client_id: UUID, request: Request) -> ClientDetail:
+async def release_client(client_id: UUID, owner: OwnerCtx, request: Request) -> ClientDetail:
     """Release to client (issue 363): stage `releasing` at once, which takes the client out of the
     worker's loops, and the worker's `release` step queued after its provisioning steps. That
     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
@@ -993,11 +1015,13 @@ async def release_client(client_id: UUID, request: Request) -> ClientDetail:
     if row is None:
         raise NotFound("No such client")
     if row.stage != "rehearsal" or row.status != "ready" or not _has_vault(row):
-        return await _release(request, client_id, None)  # refused, nothing to do, or no release
+        return await _release(
+            request, client_id, None, owner.owner_id
+        )  # refused, nothing to do, or no release
     ctx = await request.app.state.resolver.context(row)
     try:
         async with checks.release_gate(ctx) as gate:
-            return await _release(request, client_id, gate)
+            return await _release(request, client_id, gate, owner.owner_id)
     except (SQLAlchemyError, OSError) as e:
         raise ServiceUnavailable("Couldn't check the release; try again") from e
 
@@ -1006,7 +1030,9 @@ def _has_vault(row: Client) -> bool:
     return bool(row.operaton_url and row.secrets)
 
 
-async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) -> ClientDetail:
+async def _release(
+    request: Request, client_id: UUID, gate: checks.Gate | None, by: UUID
+) -> ClientDetail:
     """`gate`: the checks that let it go on, whose lock its caller holds."""
     async with _platform(request).begin() as conn:
         row = (
@@ -1047,6 +1073,7 @@ async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) 
         )
         if gate is not None and gate.version is not None:
             await checks.log(conn, client_id, gate.version, "release", gate.checks)
+            await client_log.add(conn, client_id, "released", by, f"v{gate.version}")
         detail = await _detail(conn, client_id)
     request.app.state.resolver.forget(row["slug"])
     forget_overview(request)
@@ -1054,16 +1081,21 @@ async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) 
 
 
 @routes.post("/clients/{client_id}/delete", status_code=202, dependencies=[second_step.Confirmed])
-async def delete_client(client_id: UUID, body: DeleteIn, request: Request) -> ClientDetail:
-    """Queue the client's deletion: access off at once, then the worker's `delete` step removes its
-    Railway service and Supabase project (vault, files, users) and last its registry row, which
-    cascades to everything the platform keeps about it. Refused while a provisioning step runs,
-    so nothing is created after the delete has passed it."""
+async def delete_client(
+    client_id: UUID, body: DeleteIn, owner: OwnerCtx, request: Request
+) -> ClientDetail:
+    """Deletes the client: access off at once. One that is or was live is kept a week, in which any
+    owner may cancel (`client_deletion`, issue 704). One that never was goes now: the worker's
+    `delete` step removes its Railway service and Supabase project (vault, files, users) and last
+    its registry row, which cascades to everything the platform keeps about it but the log."""
     async with _platform(request).begin() as conn:
         row = (
             (
                 await conn.execute(
-                    text("select slug, status from platform.clients where id = :id for update"),
+                    text(
+                        "select id, slug, name, status, stage from platform.clients"
+                        " where id = :id for update"
+                    ),
                     {"id": client_id},
                 )
             )
@@ -1079,33 +1111,25 @@ async def delete_client(client_id: UUID, body: DeleteIn, request: Request) -> Cl
             )
         if row["status"] == "deleting":
             raise Conflict("This client is already being deleted")
-        running = await conn.execute(
-            text(
-                "select 1 from platform.provisioning_steps where client_id = :id"
-                " and status = 'running' limit 1"
-            ),
-            {"id": client_id},
-        )
-        if running.first() is not None:
-            raise Conflict("A provisioning step is running; delete once it ends")
-        await conn.execute(
-            text(
-                "update platform.clients set status = 'deleting', updated_at = now() where id = :id"
-            ),
-            {"id": client_id},
-        )
-        # the provisioning that's left would rebuild what the delete removes
-        await conn.execute(
-            text("delete from platform.provisioning_steps where client_id = :id"), {"id": client_id}
-        )
-        await conn.execute(
-            text(
-                "insert into platform.provisioning_steps (client_id, step, seq)"
-                " values (:id, :step, 1)"
-            ),
-            {"id": client_id, "step": DELETE_STEP},
-        )
+        if row["stage"] == "releasing":
+            raise Conflict("The client is being released; delete once that ends")
+        if row["stage"] == "live":
+            await client_deletion.ask(conn, row, body.reason, owner.owner_id)
+        else:
+            await client_deletion.queue(conn, client_id)
+            await client_log.add(conn, client_id, "delete_asked", owner.owner_id, body.reason)
         detail = await _detail(conn, client_id)
     request.app.state.resolver.forget(row["slug"])
+    forget_overview(request)
+    return detail
+
+
+@routes.post("/clients/{client_id}/delete/cancel", status_code=202)
+async def cancel_delete(client_id: UUID, owner: OwnerCtx, request: Request) -> ClientDetail:
+    """Keeps a client that was going to be deleted: it goes on as it was before, once the worker
+    has moved its dates by the days it stood still. 409 once the removal began."""
+    async with _platform(request).begin() as conn:
+        await client_deletion.cancel(conn, client_id, owner.owner_id)
+        detail = await _detail(conn, client_id)
     forget_overview(request)
     return detail

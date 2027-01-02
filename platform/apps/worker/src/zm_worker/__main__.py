@@ -78,6 +78,12 @@ def tick() -> None:
     if _last_reconcile is not None and now - _last_reconcile < RECONCILE_EVERY:
         return
     _last_reconcile = now
+    try:  # clients whose week is over (issue 704): a few reads, before the long pass
+        from zm_worker import deletions
+
+        deletions.run_once()
+    except Exception:
+        log.exception("client deletions failed")
     try:
         # imports zm_api: only once there is something to reconcile, and inside the try so a
         # broken image logs instead of crash-looping

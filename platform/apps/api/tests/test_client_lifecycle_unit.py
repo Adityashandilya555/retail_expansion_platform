@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import clients
+from zm_api import client_deletion, clients
 from zm_api.context import Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
@@ -26,8 +26,14 @@ AT = datetime(2026, 12, 15, tzinfo=UTC)
 class Db:
     """One client row and its steps; answers the statements the lifecycle routes send."""
 
-    def __init__(self, status: str = "ready", running: bool = False) -> None:
-        self.row: dict[str, Any] | None = {"slug": "pilot", "status": status}
+    def __init__(
+        self, status: str = "ready", running: bool = False, stage: str = "rehearsal"
+    ) -> None:
+        self.row: dict[str, Any] | None = {
+            "id": ID, "slug": "pilot", "name": "Pilot", "status": status, "stage": stage
+        }  # fmt: skip
+        self.log: list[tuple[str, str | None]] = []
+        self.deletion: dict[str, Any] | None = None
         self.running = running
         self.steps: list[str] = ["seed_draft"]
         self.pauses: list[dict[str, Any]] = []
@@ -44,7 +50,16 @@ class Db:
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p, row = str(statement), params or {}, self.row
-        if sql.startswith("select slug, status"):
+        if sql.startswith("insert into platform.client_log"):
+            self.log.append((p["what"], p["detail"]))
+            return SimpleNamespace()
+        if sql.startswith("insert into platform.client_deletions"):
+            self.deletion = {"by_name": "Asha", "due_at": AT, "reason": p["r"]}
+            found = self.deletion
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: found))
+        if "from platform.client_deletions" in sql:
+            return SimpleNamespace(mappings=lambda: iter(()))
+        if sql.startswith("select id, slug, name, status, stage"):
             found = dict(row) if row else None
             return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: found))
         if sql.startswith("with c as (update platform.clients set status = 'revoked'"):
@@ -53,6 +68,9 @@ class Db:
                 row["status"] = "revoked"
                 self.pauses.append({"reason": p["reason"], "resumed": False})
             return SimpleNamespace(first=lambda: (1,) if hit else None)
+        if sql.startswith("update platform.clients set status = 'revoked'"):
+            row["status"] = "revoked"
+            return SimpleNamespace()
         if sql.startswith("insert into platform.client_pauses"):
             hit = bool(self.pauses) and not self.pauses[-1]["resumed"]
             if hit:
@@ -140,22 +158,35 @@ def test_a_pause_needs_a_ready_client_and_a_reason(make: Any) -> None:
 def test_delete_needs_the_slug_and_replaces_the_steps_with_one_delete(make: Any) -> None:
     db = Db()
     api, forgotten = make(db)
-    wrong = post(api, "delete", confirm="nope")
+    wrong = post(api, "delete", confirm="nope", reason="Closed")
     assert wrong.status_code == 422 and wrong.json()["errors"][0]["path"] == "/confirm"
     assert db.row["status"] == "ready"
 
-    assert post(api, "delete", confirm="pilot").status_code == 202
-    assert (db.row["status"], db.steps) == ("deleting", [clients.DELETE_STEP])
-    assert forgotten == ["pilot"]
-    again = post(api, "delete", confirm="pilot")
+    assert post(api, "delete", confirm="pilot", reason="Closed").status_code == 202
+    assert (db.row["status"], db.steps) == ("deleting", [client_deletion.STEP])
+    assert forgotten == ["pilot"] and db.log == [("delete_asked", "Closed")]
+    again = post(api, "delete", confirm="pilot", reason="Closed")
     assert again.json()["detail"] == "This client is already being deleted"
 
 
 def test_delete_waits_for_a_running_step(make: Any) -> None:
     db = Db(running=True)
     api, _ = make(db)
-    refused = post(api, "delete", confirm="pilot")
+    refused = post(api, "delete", confirm="pilot", reason="Closed")
     assert (refused.status_code, db.row["status"]) == (409, "ready")
+
+
+def test_a_live_client_is_kept_a_week_first(make: Any) -> None:
+    """Issue 704. `test_client_deletion` has the rest, on the real schema."""
+    db = Db(stage="live")
+    api, forgotten = make(db)
+    assert post(api, "delete", confirm="pilot").status_code == 422  # why?
+    assert post(api, "delete", confirm="pilot", reason="Closed").status_code == 202
+    assert (db.row["status"], db.steps) == ("revoked", ["seed_draft"])  # access off, all kept
+    assert db.deletion and db.deletion["reason"] == "Closed" and forgotten == ["pilot"]
+    releasing = Db(stage="releasing")
+    api, _ = make(releasing)
+    assert post(api, "delete", confirm="pilot", reason="Closed").status_code == 409
 
 
 @pytest.mark.parametrize("action", ["revoke", "resume", "delete"])

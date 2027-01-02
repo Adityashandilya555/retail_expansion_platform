@@ -60,6 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from zm_api import (
     checks,
+    client_log,
     cr_review,
     decisions,
     drafts,
@@ -453,6 +454,10 @@ async def publish(
                     },
                 )
                 await checks.log(log, ctx.client.id, row.version, "publish", checked)
+                if created:
+                    await client_log.add(
+                        log, ctx.client.id, "published", row.published_by, f"v{row.version}"
+                    )
 
         async with platform.begin() as conn:
             await cr_review.ship(conn, ctx.client.id, shipping)

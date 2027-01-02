@@ -3575,6 +3575,16 @@
             "title": "Created At",
             "type": "string"
           },
+          "deletion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeletionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "engine_history": {
             "anyOf": [
               {
@@ -5068,6 +5078,50 @@
           "reason"
         ],
         "title": "DeletedOut",
+        "type": "object"
+      },
+      "DeletionOut": {
+        "description": "A client that is going to be deleted.",
+        "properties": {
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it is still there though it is due.",
+            "title": "Waits For"
+          }
+        },
+        "required": [
+          "reason",
+          "by_name",
+          "asked_at",
+          "due_at",
+          "waits_for"
+        ],
+        "title": "DeletionOut",
         "type": "object"
       },
       "DeliveryOut": {
@@ -9259,6 +9313,80 @@
           "text"
         ],
         "title": "LogEntryOut",
+        "type": "object"
+      },
+      "LogLine": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "description": "An owner's name as it was, or \"The platform\".",
+            "title": "By Name",
+            "type": "string"
+          },
+          "client_id": {
+            "format": "uuid",
+            "title": "Client Id",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "here": {
+            "description": "The client still exists.",
+            "title": "Here",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "what": {
+            "enum": [
+              "created",
+              "paused",
+              "resumed",
+              "released",
+              "published",
+              "delete_asked",
+              "delete_cancelled",
+              "deleted"
+            ],
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "client_id",
+          "name",
+          "slug",
+          "what",
+          "by_name",
+          "detail",
+          "here"
+        ],
+        "title": "LogLine",
         "type": "object"
       },
       "LoginIn": {
@@ -19801,10 +19929,17 @@
           "confirm": {
             "title": "Confirm",
             "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
           }
         },
         "required": [
-          "confirm"
+          "confirm",
+          "reason"
         ],
         "title": "DeleteIn",
         "type": "object"
@@ -27975,6 +28110,89 @@
         ]
       }
     },
+    "/owner/client-log": {
+      "get": {
+        "description": "The newest first, of one client or of all, deleted ones too; `before`: older than a line.",
+        "operationId": "list_client_log_owner_client_log_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Client Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogLine"
+                  },
+                  "title": "Response List Client Log Owner Client Log Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Client Log",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/client-proposals": {
       "get": {
         "description": "The clients assistants proposed that wait for an owner, oldest first.",
@@ -29853,7 +30071,7 @@
     },
     "/owner/clients/{client_id}/delete": {
       "post": {
-        "description": "Queue the client's deletion: access off at once, then the worker's `delete` step removes its\nRailway service and Supabase project (vault, files, users) and last its registry row, which\ncascades to everything the platform keeps about it. Refused while a provisioning step runs,\nso nothing is created after the delete has passed it.",
+        "description": "Deletes the client: access off at once. One that is or was live is kept a week, in which any\nowner may cancel (`client_deletion`, issue 704). One that never was goes now: the worker's\n`delete` step removes its Railway service and Supabase project (vault, files, users) and last\nits registry row, which cascades to everything the platform keeps about it but the log.",
         "operationId": "delete_client_owner_clients__client_id__delete_post",
         "parameters": [
           {
@@ -29917,6 +30135,50 @@
           }
         },
         "summary": "Delete Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/delete/cancel": {
+      "post": {
+        "description": "Keeps a client that was going to be deleted: it goes on as it was before, once the worker\nhas moved its dates by the days it stood still. 409 once the removal began.",
+        "operationId": "cancel_delete_owner_clients__client_id__delete_cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Cancel Delete",
         "tags": [
           "owner"
         ]

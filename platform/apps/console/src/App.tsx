@@ -7,6 +7,7 @@ import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useN
 import { AssistantsPage } from "./Assistants";
 import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
+import { ClientLog } from "./ClientLog";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { api, currentOwner, must, signIn, signOut } from "./session";
 import { SignupLists, SignupPreview } from "./SignupPage";
@@ -146,6 +147,7 @@ export function ConsoleApp() {
             <Route path="/change-requests/:id" element={<ReviewPage />} />
             <Route path="/assistants" element={<AssistantsPage />} />
             <Route path="/team" element={<TeamPage />} />
+            <Route path="/team/log" element={<ClientLog />} />
             <Route path="/signup-page" element={<SignupLists />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
