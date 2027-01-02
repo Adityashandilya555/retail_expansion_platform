@@ -386,6 +386,18 @@ def test_a_reminder_from_the_opening_waits_for_the_time_held(
     assert run(db, [{**opened, "created": due_in(hours=-35)}])[0] == Counter(reminded=1)
 
 
+def test_a_reminder_for_a_moment_inside_a_client_pause_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 732: its due date was typed, so it didn't move: 4 hours before it, all were out."""
+    soon = [task(due=due_in(hours=3))]
+    span = (NOW - timedelta(days=2), NOW - timedelta(minutes=30))
+    on_hold(monkeypatch, "T-001", (*span, True))
+    assert run(Db(), soon) == (Counter(), [])
+    on_hold(monkeypatch, "T-001", span)  # one case's own hold: as before
+    assert run(Db(), soon)[0] == Counter(reminded=1)
+
+
 def test_a_case_still_resuming_is_not_reminded_and_a_sent_reminder_not_repeated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

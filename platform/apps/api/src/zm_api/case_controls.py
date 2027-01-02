@@ -171,14 +171,22 @@ async def _record(
     reason: str | None,
     user_id: UUID | None,
     clock: str | None = None,
+    owner: bool = False,
 ) -> None:
     # when it is written, not when the transaction began: that may have waited for the case's lock
     await conn.execute(
         text(
-            "insert into app.case_controls (case_id, action, reason, by_user, clock, at)"
-            " values (:c, :a, :r, :u, :k, clock_timestamp())"
+            "insert into app.case_controls (case_id, action, reason, by_user, clock, by_kind, at)"
+            " values (:c, :a, :r, :u, :k, :b, clock_timestamp())"
         ),
-        {"c": case.id, "a": action, "r": reason, "u": user_id, "k": clock},
+        {
+            "c": case.id,
+            "a": action,
+            "r": reason,
+            "u": user_id,
+            "k": clock,
+            "b": "owner" if owner else "client",
+        },
     )
 
 
@@ -453,22 +461,45 @@ async def _withdraw(
     return ControlOut(code=case.code, status="withdrawn")
 
 
+async def _recorded(conn: AsyncConnection, case: tasks.Case) -> bool:
+    """The case's hold is written down; not so when the process died right after suspending it."""
+    last = await conn.execute(
+        text(
+            "select action from app.case_controls where case_id = :c and action in"
+            " ('hold', 'resume', 'withdraw', 'close', 'change_flow')"
+            " order by at desc, id desc limit 1"
+        ),
+        {"c": case.id},
+    )
+    return last.scalar_one_or_none() == "hold"
+
+
 async def hold_case(
-    ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
+    ctx: ClientContext,
+    case: tasks.Case,
+    reason: str | None,
+    by: UUID | None,
+    *,
+    owner: bool = False,
 ) -> ControlOut:
     """Pause the case, without a permission check (`by` None: the system). 409 when it is already
-    on hold or has ended."""
+    on hold or has ended. A hold cut short before it was recorded is finished. `owner`: the whole
+    client is paused (issue 732), so a case in its cleanup is held too, the clock always stops, and
+    a hold that lets its clock run gets this one on top."""
     held = False
     try:
         async with _alone(ctx, case.code) as conn:
             instances = await _running(ctx, case)
-            await _not_closing(ctx, case)
-            if instances[0].get("suspended"):
+            if not owner:
+                await _not_closing(ctx, case)
+            on_hold = bool(instances[0].get("suspended")) and await _recorded(conn, case)
+            if on_hold and not (owner and await _paused(conn, case) is None):
                 raise Conflict("The case is already on hold")
-            clock = hold_clock(await _workflow(conn, case), case.flow)
-            await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
-            held = True
-            await _record(conn, case, "hold", reason, by, clock)
+            clock = "pause" if owner else hold_clock(await _workflow(conn, case), case.flow)
+            if not on_hold:
+                await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
+                held = True
+            await _record(conn, case, "hold", reason, by, clock, owner)
     except BaseException:  # nothing would say since when it is held
         if held:
             found = [{**i, "suspended": True} for i in await _running(ctx, case)]
@@ -490,7 +521,12 @@ async def resume(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> 
 
 
 async def resume_case(
-    ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
+    ctx: ClientContext,
+    case: tasks.Case,
+    reason: str | None,
+    by: UUID | None,
+    *,
+    owner: bool = False,
 ) -> ControlOut:
     """Go on with a held case, without a permission check. 409 when it isn't on hold or has
     ended. Deadlines first, unless the hold let the clock run; see the module. Whatever fails puts
@@ -518,7 +554,7 @@ async def resume_case(
             if hold is not None:
                 await _move_tasks(ctx, conn, case, hold, extended)
             await more_time.settle(here, case)  # the due dates: a suspended task takes none
-            await _record(conn, case, "resume", reason, by)
+            await _record(conn, case, "resume", reason, by, owner=owner)
         except BaseException:
             active = [{**i, "suspended": False} for i in instances]
             await suspend_case(ctx.operaton, case.code, case.process_instance_id, active)

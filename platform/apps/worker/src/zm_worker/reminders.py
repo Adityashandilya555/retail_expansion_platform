@@ -302,6 +302,9 @@ async def send(
                 continue
             if due is not None and opens < due <= now:
                 continue  # meant for before the due date: too late to send
+            stood = cals.stood.get(instance, ())
+            if any(p.client and p.end is not None and p.start <= opens < p.end for p in stood):
+                continue  # the client was paused then (issue 732)
             which = deadlines.remind_key(sla, r)
             kind = f"remind:{which}"
             if due is None:

@@ -20,6 +20,8 @@ class Pause:
     start: datetime
     end: datetime | None
     """None: the case still stands still, or a restore or a resume is moving its dates."""
+    client: bool = False
+    """The whole client was paused (issue 732)."""
 
 
 def paused(pauses: Iterable[Pause], start: datetime, end: datetime) -> timedelta:
@@ -47,17 +49,17 @@ def _joined(found: Iterable[Pause]) -> list[Pause]:
 # records neither starts nor ends a hold; a case that was closed or changed flow has no clock left.
 _PAUSES = """
 with r as (
-  select id, case_id, action, clock, at,
+  select id, case_id, action, clock, by_kind, at,
     lag(action) over (partition by case_id order by at, id) as before,
     lead(at) over (partition by case_id order by at, id) as until
   from app.case_controls
   where action in ('hold', 'resume', 'withdraw', 'close', 'change_flow')
 )
-select c.id, c.code, p.started_at, p.ended_at, p.archived from (
-  select case_id, started_at, ended_at, true as archived from app.case_pauses
-  union all select id, archived_at, null, true from app.cases
+select c.id, c.code, p.started_at, p.ended_at, p.archived, p.client from (
+  select case_id, started_at, ended_at, true as archived, false as client from app.case_pauses
+  union all select id, archived_at, null, true, false from app.cases
     where archived_at is not null and archive_state is not null
-  union all select case_id, at, until, false from r
+  union all select case_id, at, until, false, by_kind = 'owner' from r
     where action = 'hold' and coalesce(clock, 'pause') = 'pause'
 ) p join app.cases c on c.id = p.case_id
 where cast(:ids as uuid[]) is null or c.id = any(cast(:ids as uuid[]))
@@ -73,7 +75,7 @@ async def of_cases(conn: AsyncConnection, ids: Collection[UUID]) -> dict[UUID, l
     """Each case's pauses, one with no end for the one it is in now."""
     out: dict[UUID, list[Pause]] = {}
     for r in await _read(conn, ids):
-        out.setdefault(r.id, []).append(Pause(r.started_at, r.ended_at))
+        out.setdefault(r.id, []).append(Pause(r.started_at, r.ended_at, r.client))
     return {k: _joined(v) for k, v in out.items()}
 
 
@@ -83,7 +85,7 @@ async def by_code(conn: AsyncConnection, archived: bool = False) -> dict[str, li
     out: dict[str, list[Pause]] = {}
     for r in await _read(conn, None):
         if r.archived or not archived:
-            out.setdefault(r.code, []).append(Pause(r.started_at, r.ended_at))
+            out.setdefault(r.code, []).append(Pause(r.started_at, r.ended_at, r.client))
     return {k: _joined(v) for k, v in out.items()}
 
 

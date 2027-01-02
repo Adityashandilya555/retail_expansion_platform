@@ -1,5 +1,5 @@
-"""Revoke, resume and delete (#335) against a scripted platform database: the routes' rules
-without pg-platform. `test_owner_clients.py` runs the same routes on the real schema."""
+"""Pause, resume (issue 732) and delete (#335) against a scripted platform database: the routes'
+rules without pg-platform. `test_owner_clients.py` runs the same routes on the real schema."""
 
 import uuid
 from contextlib import asynccontextmanager
@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import clients
 from zm_api.context import Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.registry import Client
 
@@ -29,6 +30,7 @@ class Db:
         self.row: dict[str, Any] | None = {"slug": "pilot", "status": status}
         self.running = running
         self.steps: list[str] = ["seed_draft"]
+        self.pauses: list[dict[str, Any]] = []
 
     def engine(self) -> "Db":
         return self
@@ -42,15 +44,19 @@ class Db:
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p, row = str(statement), params or {}, self.row
-        if sql.startswith("select slug from platform.clients"):
-            return SimpleNamespace(scalar_one_or_none=lambda: row and row["slug"])
         if sql.startswith("select slug, status"):
             found = dict(row) if row else None
             return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: found))
-        if "status = cast(:to" in sql:
-            hit = row is not None and row["status"] == p["from"]
+        if "insert into platform.client_pauses" in sql:
+            hit = row is not None and row["status"] == "ready"
             if hit:
-                row["status"] = p["to"]
+                row["status"] = "revoked"
+                self.pauses.append({"reason": p["reason"], "resumed": False})
+            return SimpleNamespace(first=lambda: (1,) if hit else None)
+        if sql.startswith("update platform.client_pauses"):
+            hit = bool(self.pauses) and not self.pauses[-1]["resumed"]
+            if hit:
+                self.pauses[-1]["resumed"] = True
             return SimpleNamespace(first=lambda: (1,) if hit else None)
         if "status = 'running'" in sql:
             return SimpleNamespace(first=lambda: (1,) if self.running else None)
@@ -66,6 +72,8 @@ class Db:
 @pytest.fixture
 def make(rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch) -> Any:
     async def detail(conn: Db, client_id: uuid.UUID) -> clients.ClientDetail:
+        if conn.row is None:
+            raise NotFound("No such client")
         steps = [
             clients.StepOut(
                 step=s, seq=1, status="pending", attempts=0, last_error=None, updated_at=AT
@@ -105,23 +113,28 @@ def post(api: TestClient, action: str, **body: Any) -> Any:
     return api.post(f"/owner/clients/{ID}/{action}", json=body or None)
 
 
-def test_revoke_then_resume_flip_a_ready_client_and_forget_its_cached_row(make: Any) -> None:
+def test_a_pause_turns_access_off_at_once_and_a_resume_leaves_that_to_the_worker(make: Any) -> None:
     db = Db()
     api, forgotten = make(db)
-    assert post(api, "revoke").status_code == 200 and db.row["status"] == "revoked"
-    assert post(api, "revoke").status_code == 409
-    assert post(api, "resume").status_code == 200 and db.row["status"] == "ready"
-    assert post(api, "resume").json()["detail"] == "This client isn't revoked"
-    assert forgotten == ["pilot", "pilot"]
+    assert post(api, "revoke", reason=" unpaid bill ").status_code == 200
+    assert db.row["status"] == "revoked" and forgotten == ["pilot"]
+    assert db.pauses == [{"reason": "unpaid bill", "resumed": False}]
+    assert post(api, "revoke", reason="again").status_code == 409
+    assert post(api, "resume").status_code == 202
+    assert db.row["status"] == "revoked"  # its deadlines move first (issue 732)
+    again = post(api, "resume")
+    assert again.json()["detail"] == "This client isn't paused, or is being resumed already"
 
 
-def test_only_a_ready_client_is_revoked(make: Any) -> None:
+def test_a_pause_needs_a_ready_client_and_a_reason(make: Any) -> None:
     api, _ = make(Db(status="provisioning"))
-    response = post(api, "revoke")
+    response = post(api, "revoke", reason="unpaid bill")
     assert (response.status_code, response.json()["detail"]) == (
         409,
-        "Only a ready client can be revoked",
+        "Only a ready client can be paused",
     )
+    assert post(api, "revoke").status_code == 422
+    assert post(api, "revoke", reason="  ").status_code == 422
 
 
 def test_delete_needs_the_slug_and_replaces_the_steps_with_one_delete(make: Any) -> None:
@@ -150,4 +163,4 @@ def test_an_unknown_client_is_404(make: Any, action: str) -> None:
     db = Db()
     db.row = None
     api, _ = make(db)
-    assert post(api, action, confirm="x").status_code == 404
+    assert post(api, action, confirm="x", reason="x").status_code == 404

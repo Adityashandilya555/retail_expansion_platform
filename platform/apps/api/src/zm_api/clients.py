@@ -196,7 +196,22 @@ class EngineHistory(BaseModel):
     """The largest `act_hi_*` tables, largest first."""
 
 
+class PauseOut(BaseModel):
+    """A paused client (issue 732), and how far the worker is with holding its cases, or, once
+    `resume_at` is set, with letting them go on."""
+
+    reason: str
+    at: datetime
+    resume_at: datetime | None
+    total: int | None
+    """Null until the worker has counted them."""
+    done: int
+    error: str | None
+    """What the worker last ran into; it keeps trying."""
+
+
 class ClientDetail(ClientOut):
+    pause: PauseOut | None = None
     steps: list[StepOut]
     releases: list[ReleaseOut]
     """Newest first."""
@@ -331,8 +346,16 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
         .mappings()
         .one_or_none()
     )
+    pause = await conn.execute(
+        text(
+            "select reason, at, resume_at, total, done, error from platform.client_pauses"
+            " where client_id = :id and ended_at is null"
+        ),
+        {"id": client_id},
+    )
     return ClientDetail(
         **row,
+        pause=next((PauseOut(**p) for p in pause.mappings()), None),
         steps=[StepOut(**s) for s in steps.mappings()],
         releases=[ReleaseOut(**r) for r in releases.mappings()],
         engine_history=engine_history(history) if history else None,
@@ -892,7 +915,7 @@ async def requeue(conn: AsyncConnection, client_id: UUID) -> str:
     return step
 
 
-# --- lifecycle: revoke, resume, delete ------------------------------------------------------
+# --- lifecycle: pause, resume, delete -------------------------------------------------------
 
 
 class DeleteIn(BaseModel):
@@ -900,48 +923,54 @@ class DeleteIn(BaseModel):
     """The client's slug, typed by the owner: a delete removes everything and can't be undone."""
 
 
-async def _set_status(
-    request: Request, client_id: UUID, to: str, only_from: str, refusal: str
+class PauseIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    """Kept for us: the client never sees it."""
+
+
+@routes.post("/clients/{client_id}/revoke")
+async def revoke_client(
+    client_id: UUID, body: PauseIn, owner: OwnerCtx, request: Request
 ) -> ClientDetail:
+    """Pause: nobody signs in, open sessions and assistant tokens are refused, the worker's jobs
+    (reminders, notifications, connectors) skip it. The worker then holds every running case
+    (`zm_worker.client_pauses`, issue 732), so no deadline passes; `resume` lets them go on."""
     async with _platform(request).begin() as conn:
-        slug = (
-            await conn.execute(
-                text("select slug from platform.clients where id = :id"), {"id": client_id}
-            )
-        ).scalar_one_or_none()
-        if slug is None:
-            raise NotFound("No such client")
-        changed = await conn.execute(
+        paused = await conn.execute(
             text(
-                "update platform.clients set status = cast(:to as platform.client_status),"
-                " updated_at = now() where id = :id and status = cast(:from as"
-                " platform.client_status) returning 1"
+                "with c as (update platform.clients set status = 'revoked', updated_at = now()"
+                " where id = :id and status = 'ready' returning id)"
+                " insert into platform.client_pauses (client_id, reason, by_owner)"
+                " select id, :reason, cast(:owner as uuid) from c returning 1"
             ),
-            {"id": client_id, "to": to, "from": only_from},
+            {"id": client_id, "reason": body.reason, "owner": owner.owner_id},
         )
-        if changed.first() is None:
-            raise Conflict(refusal)
-        detail = await _detail(conn, client_id)
+        detail = await _detail(conn, client_id)  # 404 for an unknown one
+        if paused.first() is None:
+            raise Conflict("Only a ready client can be paused")
     # this process at once; other API processes within the resolver's row TTL (60 s)
-    request.app.state.resolver.forget(slug)
+    request.app.state.resolver.forget(detail.slug)
     forget_overview(request)
     return detail
 
 
-@routes.post("/clients/{client_id}/revoke")
-async def revoke_client(client_id: UUID, request: Request) -> ClientDetail:
-    """Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the
-    worker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep
-    running and keep everything; `resume` turns it back on as it was."""
-    return await _set_status(
-        request, client_id, "revoked", "ready", "Only a ready client can be revoked"
-    )
-
-
-@routes.post("/clients/{client_id}/resume")
-async def resume_client(client_id: UUID, request: Request) -> ClientDetail:
-    """Access back on for a revoked client, exactly as it was."""
-    return await _set_status(request, client_id, "ready", "revoked", "This client isn't revoked")
+@routes.post("/clients/{client_id}/resume", status_code=202)
+async def resume_client(client_id: UUID, owner: OwnerCtx, request: Request) -> ClientDetail:
+    """The worker moves every date by the length of the pause, then turns access back on."""
+    async with _platform(request).begin() as conn:
+        resumed = await conn.execute(
+            text(
+                "update platform.client_pauses p set resume_at = now(), resumed_by = :owner,"
+                " total = null, done = 0, error = null from platform.clients c"
+                " where c.id = p.client_id and c.id = :id and c.status = 'revoked'"
+                " and p.ended_at is null and p.resume_at is null returning 1"
+            ),
+            {"id": client_id, "owner": owner.owner_id},
+        )
+        detail = await _detail(conn, client_id)  # 404 for an unknown one
+        if resumed.first() is None:
+            raise Conflict("This client isn't paused, or is being resumed already")
+    return detail
 
 
 @routes.post("/clients/{client_id}/release", status_code=202)

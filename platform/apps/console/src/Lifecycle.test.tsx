@@ -27,7 +27,7 @@ const client = (status: ClientDetail["status"]): ClientDetail => ({
 
 afterEach(() => vi.unstubAllGlobals());
 
-function draw(status: ClientDetail["status"], answer: (path: string) => Response = () => json(client("ready"))) {
+function draw(status: ClientDetail["status"], answer: (path: string) => Response = () => json(client("ready")), paused: ClientDetail["pause"] = null) {
   const sent: { path: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -41,7 +41,7 @@ function draw(status: ClientDetail["status"], answer: (path: string) => Response
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={["/clients/x"]}>
         <Routes>
-          <Route path="/clients/x" element={<Lifecycle client={client(status)} />} />
+          <Route path="/clients/x" element={<Lifecycle client={{ ...client(status), pause: paused }} />} />
           <Route path="/" element={<p>Clients list</p>} />
         </Routes>
       </MemoryRouter>
@@ -50,22 +50,43 @@ function draw(status: ClientDetail["status"], answer: (path: string) => Response
   return { sent, user: userEvent.setup() };
 }
 
-test("Revoke asks first, then turns the client's access off", async () => {
+const pause = (more: Partial<NonNullable<ClientDetail["pause"]>> = {}) => ({ reason: "Unpaid bill", at: "2026-12-20T00:00:00Z", resume_at: null, total: 40, done: 40, error: null, ...more });
+
+test("Pause needs a reason, then turns the client's access off", async () => {
   const { sent, user } = draw("ready", () => json(client("revoked")));
-  await user.click(screen.getByRole("button", { name: "Revoke" }));
-  const dialog = await screen.findByRole("dialog", { name: "Revoke access for Pilot?" });
-  expect(within(dialog).getByText(/Every case, user, file and setting is kept/)).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Pause" }));
+  const dialog = await screen.findByRole("dialog", { name: "Pause Pilot?" });
+  expect(within(dialog).getByText(/no deadline passes/)).toBeDefined();
+  const go = within(dialog).getByRole("button", { name: "Pause" });
+  expect((go as HTMLButtonElement).disabled).toBe(true);
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Unpaid bill");
   await expectNoAxeViolations();
-  await user.click(within(dialog).getByRole("button", { name: "Revoke" }));
-  await waitFor(() => expect(sent.map((s) => s.path)).toEqual([`/owner/clients/${ID}/revoke`]));
+  await user.click(go);
+  await waitFor(() => expect(sent).toEqual([{ path: `/owner/clients/${ID}/revoke`, body: { reason: "Unpaid bill" } }]));
 });
 
-test("a revoked client says so and Resume turns access back on", async () => {
-  const { sent, user } = draw("revoked");
-  expect(screen.getByText(/Nobody at Pilot can sign in/)).toBeDefined();
-  expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+test("a paused client says why, and Resume starts the way back", async () => {
+  const { sent, user } = draw("revoked", undefined, pause());
+  expect(screen.getByText("Paused")).toBeDefined();
+  expect(screen.getByText("Reason: Unpaid bill")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(sent.map((s) => s.path)).toEqual([`/owner/clients/${ID}/resume`]));
+});
+
+test("the page shows how far pausing and resuming are, and what went wrong last", () => {
+  draw("revoked", undefined, pause({ done: 12, error: "RU-0002: OperatonError" }));
+  expect(screen.getByText("Pausing")).toBeDefined();
+  expect(screen.getByText(/12 of 40 running cases done/)).toBeDefined();
+  expect(screen.getByText(/RU-0002: OperatonError/)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Resume" })).toBeDefined();
+});
+
+test("a client being resumed has no second Resume", () => {
+  draw("revoked", undefined, pause({ resume_at: "2026-12-22T00:00:00Z", total: 500, done: 120 }));
+  expect(screen.getByText("Resuming")).toBeDefined();
+  expect(screen.getByText(/120 of 500 running cases done/)).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
 });
 
 test("Delete needs the slug typed, then queues the delete and goes back to the list", async () => {

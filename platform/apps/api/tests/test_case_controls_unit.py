@@ -43,6 +43,9 @@ class Result:
     def scalar_one(self) -> Any:
         return self.row
 
+    def scalar_one_or_none(self) -> Any:
+        return self.row
+
     def all(self) -> Any:
         return self.row
 
@@ -72,6 +75,8 @@ class FakeDb:
                         SimpleNamespace(**{**vars(db.holds[0]), "dues": json.loads(params["d"])})
                     ]
                     return Result(None)
+                if "select action from app.case_controls" in sql:
+                    return Result(db.writes[-1]["a"] if db.writes else None)
                 if "from app.case_controls" in sql:
                     return Result(db.holds)
                 if "insert into app.case_controls" in sql:
@@ -197,7 +202,14 @@ def test_the_initiator_withdraws_with_a_reason(monkeypatch: pytest.MonkeyPatch) 
         )
     ]
     assert ctx.db.writes == [
-        {"c": CASE.id, "a": "withdraw", "r": "landlord backed out", "u": ASHA, "k": None}
+        {
+            "c": CASE.id,
+            "a": "withdraw",
+            "r": "landlord backed out",
+            "u": ASHA,
+            "k": None,
+            "b": "client",
+        }
     ]
 
 
@@ -246,6 +258,7 @@ def test_hold_suspends_every_instance_and_resume_activates_them(
         asyncio.run(case_controls.resume(fresh, RAVI, "MX-0001", case_controls.HoldIn()))
 
     held = world(monkeypatch, roles=frozenset({"cfo"}), engine=Engine(held=True))
+    held.db.writes.append({"a": "hold"})
     with pytest.raises(Conflict):
         asyncio.run(case_controls.hold(held, RAVI, "MX-0001", case_controls.HoldIn()))
     out = asyncio.run(case_controls.resume(held, RAVI, "MX-0001", case_controls.HoldIn()))
@@ -255,7 +268,7 @@ def test_hold_suspends_every_instance_and_resume_activates_them(
         ("suspend", "pi-1", False),
         ("suspend", "pi-2", False),
     ]
-    assert [w["a"] for w in ctx.db.writes + held.db.writes] == ["hold", "resume"]
+    assert [w["a"] for w in ctx.db.writes + held.db.writes[1:]] == ["hold", "resume"]
 
 
 def test_hold_by_someone_not_named_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,8 +330,43 @@ def test_a_system_hold_needs_no_permission_and_records_no_user(
     out = asyncio.run(case_controls.hold_case(ctx, CASE, "rent changed", None))
     assert out.status == "on_hold"
     assert ctx.db.writes == [
-        {"c": CASE.id, "a": "hold", "r": "rent changed", "u": None, "k": "pause"}
+        {"c": CASE.id, "a": "hold", "r": "rent changed", "u": None, "k": "pause", "b": "client"}
     ]
+
+
+def test_a_hold_cut_short_before_it_was_recorded_is_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 732: it read as on hold, and nothing found it again. Recorded, it is on hold."""
+    ctx = world(monkeypatch, engine=Engine(held=True))
+    asyncio.run(case_controls.hold_case(ctx, CASE, "audit", None))
+    assert [w["a"] for w in ctx.db.writes] == ["hold"]
+    with pytest.raises(Conflict, match="already on hold"):
+        asyncio.run(case_controls.hold_case(ctx, CASE, "audit", None))
+
+
+def test_a_case_that_runs_though_its_record_says_held_can_be_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 732: a resume died between waking it and the record; else nothing could free it."""
+    ctx = world(monkeypatch)
+    ctx.db.writes.append({"a": "hold"})
+    assert asyncio.run(case_controls.hold_case(ctx, CASE, None, None)).status == "on_hold"
+
+
+def test_an_owners_hold_covers_a_cleanup_and_goes_on_top_of_a_hold_whose_clock_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 732."""
+    ctx = world(monkeypatch, engine=Engine(status="closing"))
+    asyncio.run(case_controls.hold_case(ctx, CASE, "Workspace paused", None, owner=True))
+    assert (ctx.db.writes[-1]["b"], ctx.db.writes[-1]["k"]) == ("owner", "pause")
+
+    held = world(monkeypatch, engine=Engine(held=True))
+    held.db.writes.append({"a": "hold"})  # the fake has no stopped clock for it
+    asyncio.run(case_controls.hold_case(held, CASE, "Workspace paused", None, owner=True))
+    assert held.operaton.calls == []  # it stands still already
+    assert [w["a"] for w in held.db.writes] == ["hold", "hold"]
 
 
 def test_a_reason_is_at_most_1000_characters() -> None:
