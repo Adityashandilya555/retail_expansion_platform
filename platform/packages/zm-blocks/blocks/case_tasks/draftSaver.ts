@@ -37,6 +37,7 @@ export class DraftSaver {
   private unanswered: Values | null = null;
   private tries = 0;
   private sent: Values | null = null; // what the form held as it was submitted
+  private choosing = false;
   state: SaveState = "";
 
   constructor(
@@ -59,7 +60,12 @@ export class DraftSaver {
 
   /** Whether closing the page now loses something typed. */
   get unsaved() {
-    return this.unanswered !== null || Object.keys(this.changes()).length > 0;
+    return this.choosing || this.unanswered !== null || Object.keys(this.changes()).length > 0;
+  }
+
+  /** While the person has yet to choose between their value and another's: theirs is only in this form. */
+  choose(open: boolean) {
+    this.choosing = open;
   }
 
   /** Something typed that is still to be saved: once whoever typed it may save. */

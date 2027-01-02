@@ -44,6 +44,17 @@ test("someone else changing the case, and too many requests, say nothing about t
   expect(send).toHaveBeenCalledTimes(4);
 });
 
+test("an error inside the server may come after it was done: asked again, but not for an hour", async () => {
+  const once = vi.fn().mockResolvedValueOnce(answer(500)).mockResolvedValue(answer(200));
+  const landed = untilAnswered(once, () => {});
+  const always = vi.fn().mockResolvedValue(answer(500));
+  const broken = untilAnswered(always, () => {});
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect((await landed)?.response.status).toBe(200);
+  expect((await broken)?.response.status).toBe(500);
+  expect([once, always].map((f) => f.mock.calls.length)).toEqual([2, 4]);
+});
+
 test("a request nobody answers is given up on, and goes again", async () => {
   const send = vi.fn((signal: AbortSignal) => new Promise<never>((_, no) => signal.addEventListener("abort", () => no(new Error("aborted")))));
   const why: Waiting[] = [];

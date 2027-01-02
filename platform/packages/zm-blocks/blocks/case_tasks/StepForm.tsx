@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
 import { GONE } from "../../src/cases";
 import { senderOf } from "../../src/sender";
-import { ANSWER_MS } from "../../src/untilAnswered";
+import { ANSWER_MS, unclear } from "../../src/untilAnswered";
 import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
 import { asked as unwrapped, changedOn, merged, SyncBar, type Choice, type News } from "./Sync";
 
@@ -84,6 +84,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
         signal: abort.signal,
       }).finally(() => clearTimeout(timer));
       if (!data) {
+        if (unclear({ error, response })) throw new Error(`the save was answered ${response.status}`); // it may have landed: as without a reply
         if (error?.code === "draft_changed") return { conflict: true };
         // it may be someone else's step by now: draw it as it is
         if (response.status === 409) void queries.invalidateQueries({ queryKey: ["app", "task", id] });
@@ -106,7 +107,10 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
 
   useEffect(() => saver.allow(holds), [saver, holds]);
   const left = useRef({ page, saver, choices });
-  useEffect(() => void (left.current = { page, saver, choices }), [page, saver, choices]);
+  useEffect(() => {
+    left.current = { page, saver, choices };
+    saver.choose(choices.length > 0);
+  }, [page, saver, choices]);
   useEffect(() => {
     saverRef.current = saver;
     saver.tellTo(setState);

@@ -8,10 +8,12 @@ export type Waiting = "offline" | "busy" | "weak";
 export const ANSWER_MS = 30_000; // how long one try may take
 export const GIVE_UP_MS = 60 * 60_000;
 const LONGEST_MS = 60_000;
+/** An error inside the server (500) may come after the request was done, so it goes again this often; one that stays is said. */
+const ERROR_REPEATS = 3;
 
 /** A gateway or a restart answered, the server is overloaded, or someone else was changing the case all the while it waited:
  * not what became of the request. */
-const unclear = ({ error, response }: Answer) =>
+export const unclear = ({ error, response }: Answer) =>
   [408, 429, 502, 503, 504].includes(response.status) || (!!error && typeof error === "object" && "code" in error && error.code === "case_busy");
 
 /** 1, 2, 4… up to 60 seconds, at a random moment in the second half of it, so that many browsers whose connection came back at once don't all
@@ -36,6 +38,7 @@ const waited = (ms: number, ended?: AbortSignal) =>
  * one didn't come. */
 export async function untilAnswered<A extends Answer>(send: (signal: AbortSignal) => Promise<A>, onWaiting: (why: Waiting) => void, ended?: AbortSignal): Promise<A | null> {
   const until = Date.now() + GIVE_UP_MS;
+  let errors = 0;
   for (let tries = 0; !ended?.aborted; tries++) {
     let after = 0;
     let why: Waiting = "weak";
@@ -47,7 +50,7 @@ export async function untilAnswered<A extends Answer>(send: (signal: AbortSignal
     const slow = setTimeout(() => onWaiting("weak"), ANSWER_MS / 2);
     try {
       const answer = await send(abort.signal);
-      if (!unclear(answer)) return answer;
+      if (!unclear(answer) && !(answer.response.status >= 500 && errors++ < ERROR_REPEATS)) return answer;
       why = "busy";
       after = Math.min(LONGEST_MS, (Number(answer.response.headers.get("Retry-After")) || 0) * 1000);
     } catch {

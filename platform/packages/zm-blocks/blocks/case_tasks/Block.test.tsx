@@ -1328,9 +1328,9 @@ test("a submit whose reply is lost goes again with the same key, and is done onc
   expect(sent[1]).toEqual(sent[0]);
 });
 
-test("after a 500 the next press keeps the key; after a clear refusal it is a new submission", async () => {
+test("after an answer that says nothing of it (401) the next press keeps the key; after a clear refusal it is a new submission", async () => {
   const keys: (string | null)[] = [];
-  const answers = [problem(500), problem(409), committed];
+  const answers = [problem(401), problem(409), committed];
   drawPage(tasksPage, {
     path: open,
     routes: {
@@ -1352,9 +1352,9 @@ test("after a 500 the next press keeps the key; after a clear refusal it is a ne
   expect(keys[2]).not.toBe(keys[1]);
 });
 
-test("answers changed after a 500 don't go under the old key: what became of the first is asked first", async () => {
+test("answers changed after such an answer don't go under the old key: what became of the first is asked first", async () => {
   const sent: { key: string | null; title: unknown }[] = [];
-  const answers = [problem(500), committed];
+  const answers = [problem(401), committed];
   drawPage(tasksPage, {
     path: open,
     routes: {

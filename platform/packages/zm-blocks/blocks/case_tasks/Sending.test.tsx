@@ -72,7 +72,7 @@ test("closing the page asks first from the press until the answer is known, and 
 test("closing the page asks first after an error that doesn't say whether they arrived, and over a question", async () => {
   const { answer } = draw();
   await press();
-  await answer(problem(500));
+  await answer(problem(401));
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Submit" }).disabled).toBe(false));
   expect(asks()).toBe(true);
   await user.click(screen.getByRole("button", { name: "Submit" }));
@@ -339,4 +339,42 @@ test("a form closed before its save was refused says so, and someone else's step
   await screen.findByText("Title document clear");
   await waitFor(() => expect(asks()).toBe(false));
   expect(document.querySelector("input:checked")).toBeNull();
+});
+
+test("closed while Sync still asks which value to keep: mine is there, and it is asked again", async () => {
+  let now: object = held();
+  draw({ "GET /app/tasks/t-dd": () => now, "PATCH /app/tasks/t-dd/draft": () => problem(409, null, "draft_changed") });
+  await user.click(await yes());
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("These answers changed elsewhere");
+  now = held({ prefill: { dd_title_doc: false }, draft: { version: 2, visible: true, saved_at: null, saved_by_name: "Bina", fields: { dd_title_doc: { by: "u-b", by_name: "Bina", at: "2026-12-29T09:00:00Z" } }, files: [] } });
+  await user.click(screen.getByRole("button", { name: "Sync" }));
+  await screen.findByRole("group", { name: "Choose Title document clear" });
+  expect(asks()).toBe(true);
+  follow("/app/other");
+  expect(asks()).toBe(true);
+  follow(path);
+  const choice = within(await screen.findByRole("group", { name: "Choose Title document clear" }));
+  expect((await yes()).checked).toBe(true);
+  await user.click(choice.getByRole("button", { name: "Use the saved one" }));
+  await waitFor(() => expect(asks()).toBe(false));
+});
+
+test.each([502, 504])("a save a gateway answered (%i) may have landed: the same one goes again before what was typed since", async (status) => {
+  const over: unknown[] = [];
+  draw({
+    "GET /app/tasks/t-dd": () => held(),
+    "PATCH /app/tasks/t-dd/draft": async (r) => {
+      const { values, version } = (await r.json()) as { values: unknown; version: number };
+      over.push([values, version]);
+      return over.length === 1 ? problem(status) : { version: version + 1, visible: true, saved_at: null, saved_by_name: null, fields: {}, files: [] };
+    },
+  });
+  await user.click(await yes());
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/^Weak connection/)).toBeDefined();
+  await user.click(within(screen.getByRole("radiogroup", { name: "Title document clear" })).getByRole("radio", { name: "No" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(asks()).toBe(false));
+  expect(over).toEqual([[{ dd_title_doc: true }, 0], [{ dd_title_doc: true }, 0], [{ dd_title_doc: false }, 1]]);
 });
