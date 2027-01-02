@@ -283,6 +283,28 @@ def test_a_colleagues_answer_the_engine_took_without_saying_so(
     assert vault_sql("pilot", told, step["task"]["id"]) == [(1,)]
 
 
+def test_a_colleagues_answer_to_a_step_a_deadline_took(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine's timer takes the step from its holder, and tells nobody until the worker sees
+    it: that isn't the engine having given the answer back."""
+    step, _ = asked_dia(world)
+    key = str(uuid.uuid4())
+
+    async def down(*_: Any) -> None:
+        raise OperatonError("resolve", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "resolve", down)
+        assert send(world, "dia", step, key, values={"area": 640}).status_code == 502
+    task = step["task"]["id"]
+    vault_sql("pilot", "update operaton.act_ru_task set assignee_ = null where id_ = %s", task)
+    again = send(world, "dia", step, key, values={"area": 640})
+    assert again.json().get("status") != "resolved", again.text
+    open_still = "select resolved_at from app.task_delegations where operaton_task_id = %s"
+    assert vault_sql("pilot", open_still, task) == [(None,)]  # for the worker to close, and tell
+
+
 def test_a_colleagues_answer_to_a_question_taken_back(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

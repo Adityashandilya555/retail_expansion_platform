@@ -475,11 +475,9 @@ async def _took_back(ctx: ClientContext, asked: Pending, task_id: str) -> bool:
         if not await _open(db, task_id, asked.id):
             async with db.connect() as conn:  # the first was still at it, or the step moved on
                 return await _answered(conn, task_id, asked.delegate, asked.answer_key)
-        try:
-            if (await ctx.operaton.get_task(task_id)).get("assignee") == str(asked.delegate):
-                return False  # it never did
-        except NotFound:
-            pass  # and its owner has submitted it since
+        # a deadline takes it from its holder too, and leaves this as it was for the worker to see
+        if (await ctx.operaton.get_task(task_id)).get("delegationState") != "RESOLVED":
+            return False
         await _went_back(db, asked, task_id)
     return True
 
