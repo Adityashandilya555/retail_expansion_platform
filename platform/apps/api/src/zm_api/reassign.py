@@ -831,6 +831,7 @@ async def moving(
     up_to: float | None = None,
     *,
     on: AsyncConnection | None = None,
+    in_line: float | None = None,
 ) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
@@ -842,7 +843,7 @@ async def moving(
     would hang everyone else on the case too. `on`: the connection the caller holds already, for
     another lock: this one is taken on it too, and not on a second (#749), and its open transaction
     goes on. Without it, `AT_ONCE` of a client's run at once and the others wait in line, up to
-    `TURN_WAIT`: that is no wait for the case."""
+    `TURN_WAIT`, or `in_line` seconds: that is no wait for the case."""
     lock = f"zm_reassign:{case_id}"
     wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
     while on is not None:
@@ -857,7 +858,7 @@ async def moving(
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
-    last = time.monotonic() + TURN_WAIT
+    last = time.monotonic() + (TURN_WAIT if in_line is None else in_line)
     while True:
         asked = time.monotonic()
         # given back between two tries, so those waiting for one busy case hold up no other

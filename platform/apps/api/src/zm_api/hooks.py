@@ -53,7 +53,7 @@ from zm_api import (
     uniques,
     visitor,
 )
-from zm_api.context import ClientContext, owner_router
+from zm_api.context import POOL_WAIT, ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
     ApiError,
@@ -273,13 +273,14 @@ async def deliver(
     by: UUID,
     source: str,
     who: UUID | None = None,
+    in_line: float | None = None,
 ) -> UUID | None:
     """Save `values` as `by`'s submission for the event, then correlate its message to the case.
     The submission id, or None when nothing waited (the submission is gone again). 422 when
     another case holds a unique value (#481); `who`: the person told, None for the system.
     `reassign.Busy` while someone else changes the case: one change of it at a time, so a
     correction neither replaces these values unseen nor leaves the engine others (issue 477)."""
-    async with reassign.moving(ctx, case.id) as held:
+    async with reassign.moving(ctx, case.id, in_line=in_line) as held:
         within = handovers.on(ctx, held)
         return await _deliver(within, case, event_key, values, by, source, who)
 
@@ -424,7 +425,9 @@ async def settle(
                 system = await _system_user(conn)
             source = f"event:{event_key}:{row}:{uuid4().hex[:8]}"
             try:
-                took = await deliver(ctx, case, event_key, fit, system, source)
+                # a sender that gives up on a long wait and sends again hears "duplicate", and the
+                # delivery is lost if this fails then: a 503 in time has it sent again (issue 747)
+                took = await deliver(ctx, case, event_key, fit, system, source, in_line=POOL_WAIT)
                 reason = None if took else NOTHING_WAITS
             except uniques.UniqueRefused as e:  # kept for review: someone must settle who has it
                 reason = e.detail

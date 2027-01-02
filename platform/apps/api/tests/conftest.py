@@ -33,7 +33,7 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
     """The case's lock is free, and what runs within it uses the test's own fake database."""
 
     @asynccontextmanager
-    async def moving(*_: Any) -> AsyncIterator[None]:
+    async def moving(*_: Any, **__: Any) -> AsyncIterator[None]:
         yield None
 
     async def hold(*_: Any) -> None:

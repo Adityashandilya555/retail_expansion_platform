@@ -174,15 +174,17 @@ def test_the_line_between_two_tries_is_no_wait_for_the_case(
     run(work())
 
 
-def test_a_line_that_does_not_move_ends_in_busy_try_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reassign, "TURN_WAIT", 0.05)
-
+@pytest.mark.parametrize(("wait", "in_line"), [(0.05, None), (60, 0.05)])
+def test_a_line_that_does_not_move_ends_in_busy_try_again(
+    monkeypatch: pytest.MonkeyPatch, wait: float, in_line: float | None
+) -> None:
     async def work() -> None:
         c = Changes()
         for n in range(3):
             await c.begin(n)
         assert reassign.full(c.ctx)
-        last = await c.begin(3)
+        monkeypatch.setattr(reassign, "TURN_WAIT", wait)
+        last = await c.begin(3, in_line=in_line)
         with pytest.raises(PoolTimeout):  # 503, as `errors._busy`
             await last
         await c.end(0)
