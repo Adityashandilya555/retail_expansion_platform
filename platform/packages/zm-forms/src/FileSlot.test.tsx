@@ -258,6 +258,30 @@ test("versions list newest first; each downloads, and previews from a blob of it
   expect(objectUrls.revoked).toEqual(["blob:preview-1", "blob:preview-2"]);
 });
 
+test("issue 804: whoever is told who opened a version sees their own open at once; nobody else asks again", async () => {
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  stubPreviewFetch();
+  const opens: NonNullable<FileVersion["opens"]> = [];
+  const told = vi.fn(async () => [{ ...V1, opens: [...opens] }]);
+  const url = async (_: string, attachment: boolean) => {
+    opens[0] = { name: "Asha Rao", kind: attachment ? "download" : "preview", at: "2027-01-02T10:00:00Z" };
+    return "http://storage.test/f1";
+  };
+  const { user, unmount } = renderSlot({ readOnly: true, files: api({ versions: told, url }) });
+  await user.click(await screen.findByRole("button", { name: "Preview dd-v1.pdf v1" }));
+  expect(await screen.findByText(/^Asha Rao previewed it/)).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Download dd-v1.pdf v1" }));
+  expect(await screen.findByText(/^Asha Rao downloaded it/)).toBeDefined();
+  expect(told).toHaveBeenCalledTimes(3);
+  unmount();
+
+  const untold = vi.fn(async () => [{ ...V1, opens: null }]);
+  renderSlot({ readOnly: true, files: api({ versions: untold, url }) });
+  await user.click(await screen.findByRole("button", { name: "Preview dd-v1.pdf v1" }));
+  await screen.findByTitle("Preview of dd-v1.pdf");
+  expect(untold).toHaveBeenCalledOnce();
+});
+
 test("issue 804: a version that can't be opened says why", async () => {
   const refused = [new FileApiError(404, "No such file"), new TypeError("Failed to fetch")];
   const { user } = renderSlot({ files: api({ versions: async () => [V1], url: () => Promise.reject(refused.shift()) }) });

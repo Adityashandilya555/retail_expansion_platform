@@ -35,10 +35,19 @@ test("each slot says uploaded with its latest file, or missing; Download opens a
 });
 
 test("issue 804: a client admin sees who opened a document", async () => {
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   const opens = [{ name: "Asha Rao", kind: "preview", at: "2027-01-02T10:00:00Z" }];
-  drawPage(page(), { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/files": () => [{ ...LOI, opens }] } });
-  await userEvent.setup().click(await screen.findByText("Opened once"));
-  expect(screen.getByRole("list", { name: "Who opened Signed LOI" }).textContent).toContain("Asha Rao previewed it");
+  const download = () => {
+    opens.unshift({ name: "Raj Nair", kind: "download", at: "2027-01-02T11:00:00Z" });
+    return { url: "http://storage.test/f1?token=t", expires_at: "2027-01-02T11:01:00Z" };
+  };
+  drawPage(page(), { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/files": () => [{ ...LOI, opens: [...opens] }], "GET /app/files/f1/download": download } });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Opened once"));
+  const who = screen.getByRole("list", { name: "Who opened Signed LOI" });
+  expect(who.textContent).toContain("Asha Rao previewed it");
+  await user.click(screen.getByRole("button", { name: "Download Signed LOI" }));
+  await waitFor(() => expect(who.textContent).toContain("Raj Nair downloaded it")); // their own, at once
 });
 
 test("issue 804: a download that can't be made says why", async () => {

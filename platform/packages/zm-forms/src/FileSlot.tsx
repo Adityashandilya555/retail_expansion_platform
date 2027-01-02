@@ -166,6 +166,7 @@ export function FileOpens({ name, opens }: { name: string; opens: FileVersion["o
 export function FileVersions({ name, label, files, uploads = 0, onUnavailable }: { name: string; label: string; files: FileApi; uploads?: number; onUnavailable?: (why: string) => void }) {
   const [versions, setVersions] = useState<FileVersion[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  const [opened, setOpened] = useState(0); // lists them again, for who is told who opened them
   const [preview, setPreview] = useState<{ id: string; url: string; name: string; kind: "pdf" | "image" } | null>(null);
 
   useEffect(() => {
@@ -188,7 +189,7 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
     return () => {
       live = false;
     };
-  }, [files, name, uploads, onUnavailable]);
+  }, [files, name, uploads, opened, onUnavailable]);
 
   async function show(v: FileVersion) {
     const type = v.content_type ?? "";
@@ -198,7 +199,9 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
     try {
       // a local copy typed as the file's own type: the browser renders it only as a PDF or an image, whatever Storage
       // answers, and it keeps working after the 60-second URL ends (an iframe `sandbox` would block Chrome's PDF viewer)
-      const got = await fetch(await files.url(v.id, false));
+      const url = await files.url(v.id, false);
+      if (v.opens) setOpened((n) => n + 1);
+      const got = await fetch(url);
       if (!got.ok) throw new UploadFailed("Couldn't load the preview; try again");
       const blob = new Blob([await got.arrayBuffer()], { type });
       setPreview({ id: v.id, url: URL.createObjectURL(blob), name: v.name, kind });
@@ -209,7 +212,7 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
 
   function download(v: FileVersion) {
     setProblem(null);
-    void downloadFile(files, v.id, setProblem);
+    void downloadFile(files, v.id, setProblem).then(() => v.opens && setOpened((n) => n + 1));
   }
 
   return (

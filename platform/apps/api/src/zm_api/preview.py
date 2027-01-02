@@ -676,12 +676,13 @@ def taken_steps(view: View, case: str | None) -> list[taken.Taken]:
     """As `taken.find` on one made-up case (issue 500): a step of the persona's
     groups that someone else holds. Nothing changed hands on it, so nobody is a previous holder."""
     flows = _flows(view)
-    hidden = tasks.hidden_fields(view.workflow, view.levels)
     out = []
     for s in _seen(view):
         flow = flows[s.row.flow]
         if s.row.code != case or "group" not in taken.visible_to(flow):
             continue
+        start = view.release.forms.get(f"start:{s.row.flow}")
+        hidden = cases.unseen_fields(s.row.flow, start, view.workflow, None, view.levels)
         for t in s.case.open:
             if t.assignee is None or t.assignee == view.me or not t.groups & view.person.groups:
                 continue
