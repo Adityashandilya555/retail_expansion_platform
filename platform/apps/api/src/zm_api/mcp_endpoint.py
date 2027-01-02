@@ -20,6 +20,8 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args
+from urllib.parse import urlencode
+from uuid import UUID
 
 import mcp_types as types
 from mcp.server.lowlevel import Server
@@ -30,6 +32,7 @@ from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 
 from zm_api import (
+    auth,
     client_setup,
     drafts,
     imports,
@@ -102,6 +105,8 @@ class PreviewLink(BaseModel):
 
     screen: str | None = None
     as_: str | None = Field(None, alias="as")
+    open: bool = False
+    """Also give the address an assistant opens in its own browser (issue 690)."""
 
 
 def _with_client(schema: dict[str, Any]) -> dict[str, Any]:
@@ -129,7 +134,11 @@ def tool_list() -> list[types.Tool]:
             " after placing a page or changing a form. A screen is `page:<page key>`,"
             " `case:<flow key>` (a case's page), `start:<flow key>` (the form that starts one) or"
             " `step:<task id>` (a step's form). `as`: the role to look as, e.g. `legal:2` or"
-            " `+cfo`; left out, one that sees that screen. It works for a signed-in owner only.",
+            " `+cfo`; left out, one that sees that screen. It works for a signed-in owner only."
+            " `open: true`, when you have a browser of your own: also `preview`, the same screen"
+            " without a sign-in, to look at yourself. It is read-only, shows sample cases, and ends"
+            " after 15 minutes: ask for a new one for each look, never reload it, and give it to"
+            " nobody: `url` is the person's.",
             input_schema=_with_client(tools._schema(PreviewLink, False)),
         ),
         types.Tool(
@@ -228,10 +237,12 @@ async def call_tool(request: Request, name: str, args: dict[str, Any]) -> types.
         return _refused(e.detail or "Refused")
     if name == "preview_link":
         try:
-            return _result(await preview_link(ctx, PreviewLink.model_validate(rest)))
+            return _result(
+                await preview_link(ctx, PreviewLink.model_validate(rest), owner.owner_id)
+            )
         except ValidationError as e:
             said = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
-            return _refused(f"preview_link takes `screen` and `as`: {said}")
+            return _refused(f"preview_link takes `screen`, `as` and `open`: {said}")
         except ApiError as e:
             return _refused(e.detail or "Refused")
     if name == "propose_import_mapping":
@@ -239,9 +250,32 @@ async def call_tool(request: Request, name: str, args: dict[str, Any]) -> types.
     return _result(await tools.call(ctx, owner.owner_id, name, rest, via=VIA))
 
 
-async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
+def _own_look(
+    ctx: ClientContext, doc: dict[str, Any], screen: screens.Screen | None, role: str, owner: UUID
+) -> str:
+    """The client app's preview at a screen, with the token the console opens it with (issue 690):
+    read-only, over sample cases, for 15 minutes. It comes after a `#`, which no server is sent, and
+    our logs mask a token wherever one is (`secrets.scrub`)."""
+    base = settings.client_app_base_url()
+    if base is None:
+        raise UnprocessableContent(
+            "The client app's address isn't set (CLIENT_APP_BASE_URL), so you can't look yourself:"
+            " leave out `open`, give the person the link and ask what they see"
+        )
+    people = preview.people_of(doc)
+    # "Initiator only" has no seat of its own: its token is the first persona's, and `as` shows it
+    who = next((p for p in people if preview.key(p) == role), people[0] if people else None)
+    if who is None:
+        raise UnprocessableContent("The draft has nobody to preview it as yet")
+    token = auth.preview_token(owner, ctx.client.slug, who).access_token
+    query = urlencode({k: v for k, v in {"as": role, "open": screen and screen.key}.items() if v})
+    return f"{base}/preview?{query}#{token}"
+
+
+async def preview_link(ctx: ClientContext, a: PreviewLink, owner: UUID) -> dict[str, Any]:
     """The client's console page, or the live preview at one screen (issue 740). No token is in it:
-    the console asks for one once an owner is signed in."""
+    the console asks for one once an owner is signed in. With `open`, the preview's own address
+    besides, for a browser where nobody is (issue 690)."""
     if settings.console_base_url() is None:
         raise UnprocessableContent(
             "The console's address isn't set (CONSOLE_BASE_URL); open it yourself"
@@ -249,7 +283,7 @@ async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
     at = f"/clients/{ctx.client.id}"
     if a.as_ and parse_persona(a.as_) is None:
         raise UnprocessableContent(f"`as` is {PERSONA_FORMAT}")
-    if a.screen is None and a.as_ is None:
+    if a.screen is None and a.as_ is None and not a.open:
         url = client_setup.console_page(at)
         return {"ok": True, "summary": "Open it, pick Preview as, then Preview", "url": url}
     async with ctx.db.connect() as conn:
@@ -261,6 +295,8 @@ async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
         if role is None and screen is not None:
             role = screens.persona_for(release.workflow, screen)
         known = preview.personas(release.workflow)
+        if role is None and known:  # `open` alone: the first page, as the first persona
+            role = known[0].key
         if role not in {p.key for p in known}:
             shown = ", ".join(f"{p.key} ({p.label})" for p in known)
             raise NotFound(f"The draft has nobody who is '{role}'. It has: {shown}")
@@ -268,14 +304,19 @@ async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
         if screen is not None and not screens.sees(release.workflow, screen, role):
             other = screens.persona_for(release.workflow, screen)
             raise NotFound(f"{said} doesn't see {screen.name}. '{other}' does")
+        own = _own_look(ctx, release.workflow, screen, role or "", owner) if a.open else None
     except UnprocessableContent as e:
+        if a.open:  # nothing to look at: the reason, and no address
+            raise
+        own = None
         # the address is right all the same: the preview says why until the draft can be drawn
         said, late = role or "", f". It can't be drawn yet: {e.detail}"
     what = f"{screen.name if screen else 'The live preview'}{f', as {said}' if said else ''}"
     url = client_setup.console_page(
         screens.path_of(ctx.client.id, screen.key if screen else None, role)
     )
-    return {"ok": True, "summary": f"{what}{late}", "url": url}
+    out = {"ok": True, "summary": f"{what}{late}", "url": url}
+    return out if own is None else {**out, "preview": own, "minutes": auth.PREVIEW_TTL // 60}
 
 
 async def propose_import_mapping(ctx: ClientContext, args: dict[str, Any]) -> dict[str, Any]:

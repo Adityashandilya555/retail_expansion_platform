@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
+import jwt
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -29,6 +31,7 @@ from zm_api import client_setup, mcp_endpoint, owner_tokens, preview, procedure
 from zm_api.agent import tools
 from zm_api.context import PlatformRegistry
 from zm_api.errors import ServiceUnavailable
+from zm_api.logs import JsonFormatter
 from zm_api.main import create_app
 from zm_api.owner_tokens import TokenOwner
 from zm_api.users import create_owner
@@ -223,6 +226,53 @@ async def test_preview_link_opens_a_screen_as_a_role_that_sees_it(
     url = urlsplit(found["url"])
     assert (url.netloc, url.path) == ("console.example", f"/clients/{CLIENT}/preview")
     assert parse_qs(url.query) == {"open": [opens], "as": [looks_as]} and not url.fragment
+
+
+async def test_an_assistant_with_a_browser_gets_an_address_it_can_open_itself(
+    app, monkeypatch, caplog
+) -> None:
+    """Issue 690: the same screen and role, without a sign-in, read-only and for 15 minutes."""
+    _draft_client(monkeypatch, matrix_retail())
+    monkeypatch.setenv("CLIENT_APP_BASE_URL", "https://app.example/")
+    caplog.set_level("DEBUG")
+    async with mcp_client(app, GOOD) as client:
+        args = {"client_id": CLIENT, "screen": "legal", "as": "legal:2", "open": True}
+        found = _found(await client.call_tool("preview_link", args))
+        plain = _found(await client.call_tool("preview_link", {**args, "open": False}))
+        first = _found(await client.call_tool("preview_link", {"client_id": CLIENT, "open": True}))
+        started = _found(
+            await client.call_tool("preview_link", {**args, "screen": "sites", "as": "initiator"})
+        )
+    url = urlsplit(found["preview"])
+    assert (url.scheme, url.netloc, url.path) == ("https", "app.example", "/preview")
+    assert parse_qs(url.query) == {"open": ["page:legal"], "as": ["legal:2"]}
+    claims = jwt.decode(url.fragment, options={"verify_signature": False})
+    assert (claims["kind"], claims["client"]) == ("preview", "shop")
+    assert claims["as"]["memberships"][0]["department"] == "legal"
+    assert 0 < claims["exp"] - time.time() <= 15 * 60 and found["minutes"] == 15
+    assert found["url"] == plain["url"] and "#" not in found["url"]  # the person's has no token
+    assert "preview" not in plain and "minutes" not in plain
+    assert "open=" not in first["preview"] and "as=" in first["preview"]
+    assert "as=initiator" in started["preview"]
+    lines = "".join(JsonFormatter().format(r) for r in caplog.records)
+    assert url.fragment not in lines and url.fragment.split(".")[1] not in lines
+
+
+async def test_an_address_to_open_is_refused_when_there_is_nothing_to_look_at(
+    app, monkeypatch
+) -> None:
+    draft = matrix_retail()
+    _draft_client(monkeypatch, draft)
+    monkeypatch.delenv("CLIENT_APP_BASE_URL", raising=False)
+    args = {"client_id": CLIENT, "screen": "legal", "open": True}
+    async with mcp_client(app, GOOD) as client:
+        unset = await client.call_tool("preview_link", args)
+        assert unset.is_error and "CLIENT_APP_BASE_URL" in _found(unset)["summary"]
+        monkeypatch.setenv("CLIENT_APP_BASE_URL", "https://app.example")
+        draft["flows"][0]["stages"][-1]["tasks"] = []
+        broken = await client.call_tool("preview_link", args)
+    assert broken.is_error and "no steps" in _found(broken)["summary"]
+    assert "app.example" not in str(_found(broken))
 
 
 async def test_preview_link_refuses_what_the_draft_doesnt_have(app, monkeypatch) -> None:
