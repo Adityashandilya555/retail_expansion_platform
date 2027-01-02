@@ -1,6 +1,5 @@
 // Ajv 2020 for compiled forms (#19). Paths match the API's (zm_schema.submission_errors) by the shared fixtures.
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
 import { dayFrom, evaluate, todayIn, type Condition } from "./conditions";
 
 export type FieldSchema = {
@@ -50,7 +49,11 @@ export const ajv = new Ajv2020({
   strictTypes: false,
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
-addFormats(ajv);
+/** The one format a compiled form has: a day of the calendar. */
+ajv.addFormat("date", (v: string) => {
+  const day = /^\d{4}-\d\d-\d\d$/.test(v) ? new Date(`${v}T00:00:00Z`) : null;
+  return day !== null && !Number.isNaN(day.getTime()) && day.toISOString().startsWith(v);
+});
 ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-default-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-timezone", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or", "x-zm-asked-for"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");

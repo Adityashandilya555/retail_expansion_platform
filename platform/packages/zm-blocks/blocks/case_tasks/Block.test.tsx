@@ -1265,6 +1265,42 @@ test("issue 463: a step someone else has reads its name, department, holder and 
   await expectNoAxeViolations();
 });
 
+test("issue 549: a step that isn't open yet says what it still waits for", async () => {
+  const trigger = (waits_for: string, state: "open" | "failed") => ({ needs: "done", waits_for, full: `${waits_for} done`, stages: ["legal"], any: null, state });
+  const waiting_steps = [
+    { name: "Draft the lease", stage: "legal", department: "Legal", own_department: true, triggers: [trigger("Review title in Legal", "open"), trigger("Finance", "open")] },
+    { name: "Pay the broker", stage: "legal", department: "Finance", own_department: false, triggers: [trigger("Name the broker in Legal", "failed")] },
+    { name: "Sign", stage: "legal", department: "Legal", own_department: true, triggers: [{ ...trigger("Review title in Legal", "open"), full: 'Review title in Legal answered "Clear"' }] },
+    {
+      name: "Hand over",
+      stage: "legal",
+      department: "Legal",
+      own_department: true,
+      triggers: [{ ...trigger("x", "open"), full: "at least 2 of 3", any: [{ ...trigger("Finance", "open"), state: "met" as const }, trigger("Design", "open"), trigger("Projects", "failed")] }],
+    },
+  ];
+  drawSteps({}, { waiting_steps });
+  const table = await screen.findByRole("table", { name: "Steps not open yet" });
+  expect(rows(table)).toEqual([
+    ["Draft the lease", "Legal", "Review title in Legal done and Finance done"],
+    ["Pay the broker", "Finance", "Name the broker in Legal done (can't happen any more)"],
+    ["Sign", "Legal", 'Review title in Legal answered "Clear"'],
+    ["Hand over", "Legal", "at least 2 of 3 (Finance done (done), Design done (waiting), Projects done (can't happen any more))"],
+  ]);
+  await expectNoAxeViolations();
+  cleanup();
+  drawSteps({ open_steps: "own_department" }, { waiting_steps });
+  expect(rows(await screen.findByRole("table", { name: "Steps not open yet" }))).toHaveLength(3);
+  cleanup();
+  drawSteps({ open_steps: "mine" }, { waiting_steps });
+  await screen.findByRole("button", { name: /Fill DD checklist/ });
+  expect(screen.queryByRole("table", { name: "Steps not open yet" })).toBeNull();
+  cleanup();
+  drawSteps({}, { waiting_steps: undefined }); // an API from before
+  await screen.findByRole("table", { name: "Other open steps" });
+  expect(screen.queryByRole("table", { name: "Steps not open yet" })).toBeNull();
+});
+
 test("issue 463: an API from before open_steps still gets the page its tasks", async () => {
   const mine = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: true, can_reassign: true, can_escalate: false };
   drawSteps({}, { open_steps: undefined, tasks: [mine] });

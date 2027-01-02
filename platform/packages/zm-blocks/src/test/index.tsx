@@ -250,6 +250,7 @@ export function sampleCase({ tasks = [LEGAL_TASK], ...over }: CaseOver = {}): Ca
     ],
     tasks: tasks.map((t) => ({ kind: "step", ...t })),
     open_steps: [],
+    waiting_steps: [],
     overwrites: [],
     history: [
       { task: "bd_send_legal", task_name: "Send to Legal", by: "u-bd2", by_name: "BD Manager", outcome: null, comment: null, at: AT },

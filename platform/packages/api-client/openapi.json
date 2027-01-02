@@ -2477,6 +2477,15 @@
             "title": "Title",
             "type": "string"
           },
+          "waiting_steps": {
+            "default": [],
+            "description": "The steps of its open stages that wait for their own triggers, in flow order, with what each\nstill waits for: for anyone who may see the case, as `stages`' triggers are.",
+            "items": {
+              "$ref": "#/components/schemas/UnopenedStepOut"
+            },
+            "title": "Waiting Steps",
+            "type": "array"
+          },
           "withdraw_reason_required": {
             "default": false,
             "title": "Withdraw Reason Required",
@@ -18340,6 +18349,46 @@
           "decided"
         ],
         "title": "UniqueGroupsOut",
+        "type": "object"
+      },
+      "UnopenedStepOut": {
+        "description": "A step of an open stage that hasn't opened yet: it waits for its own triggers (issue 549).",
+        "properties": {
+          "department": {
+            "description": "Its department's name.",
+            "title": "Department",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "own_department": {
+            "description": "The user belongs to that department.",
+            "title": "Own Department",
+            "type": "boolean"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "triggers": {
+            "description": "What it still waits for; what is met already is left out.",
+            "items": {
+              "$ref": "#/components/schemas/TriggerOut"
+            },
+            "title": "Triggers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "stage",
+          "department",
+          "own_department",
+          "triggers"
+        ],
+        "title": "UnopenedStepOut",
         "type": "object"
       },
       "UnreachableCause": {

@@ -62,9 +62,16 @@ export const rejectedText = (e: CaseEvent, stages: { key: string; name: string }
  * nobody told us. */
 export function waitsText(s: StageOut): string | undefined {
   const left = s.state === "queued" ? (s.triggers ?? []).filter((t) => t.state !== "met") : [];
-  if (left.length === 0) return undefined;
-  return `Waits for ${left.map((t) => (t.state === "failed" ? `${t.waits_for} (can't happen any more)` : t.waits_for)).join(" and ")}`;
+  return left.length === 0 ? undefined : `Waits for ${left.map((t) => (t.state === "failed" ? `${t.waits_for} (can't happen any more)` : t.waits_for)).join(" and ")}`;
 }
+
+type Trigger = NonNullable<StageOut["triggers"]>[number];
+const SO_FAR_SAID = { met: " (done)", open: " (waiting)", failed: " (can't happen any more)" };
+/** A trigger in full: where, what it needs and how far the case is, each of several of which some are enough too. */
+export const inFull = (t: Trigger): string => `${needed(t)}${t.state ? SO_FAR_SAID[t.state] : ""}`;
+const needed = (t: Trigger): string => `${t.full}${t.any?.length ? ` (${t.any.map(inFull).join(", ")})` : ""}`;
+/** What is still waited for: `inFull`, but that it waits goes without saying. */
+export const leftText = (left: Trigger[]) => left.map((t) => (t.state === "failed" ? inFull(t) : needed(t))).join(" and ");
 
 export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>
   stages.map((s) => {

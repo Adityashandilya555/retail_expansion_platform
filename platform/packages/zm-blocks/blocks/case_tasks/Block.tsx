@@ -6,8 +6,7 @@ import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type RefObject } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
-import { CommentThread } from "../../src/CommentThread";
-import { Failed, FieldValue, flowOf, GONE, HiddenValue, holderText, Loading, UNSEEN, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, FieldValue, flowOf, GONE, HiddenValue, holderText, leftText, Loading, UNSEEN, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
 import { senderOf } from "../../src/sender";
@@ -25,10 +24,12 @@ const MoreTimeForm = lazy(() => forms().then((m) => ({ default: m.MoreTimeForm }
 const AnswerForm = lazy(() => forms().then((m) => ({ default: m.AnswerForm })));
 const TimeLine = lazy(() => forms().then((m) => ({ default: m.TimeLine })));
 const MissedApproval = lazy(() => forms().then((m) => ({ default: m.MissedApproval })));
+const CommentThread = lazy(() => forms().then((m) => ({ default: m.CommentThread })));
 const WaitsAfter = lazy(() => forms().then((m) => ({ default: m.WaitsAfter })));
 
 type Decision = CaseDetail["history"][number];
 type OpenStep = CaseDetail["open_steps"][number];
+type WaitingStep = CaseDetail["waiting_steps"][number];
 
 const named = (t: Pick<OpenStep, "name" | "item">) => (t.item ? `${t.name} · ${t.item}` : t.name);
 const With = ({ step }: { step: OpenStep }) => (step.holder.state === "hidden" ? <HiddenValue /> : holderText(step.holder));
@@ -535,6 +536,8 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
         const movable = c.tasks.filter((t) => t.can_reassign);
         const above = new Set([...shown, ...movable].map((t) => t.id));
         const openSteps = c.open_steps ?? []; // an API deployed before this app sends none
+        // steps of an open stage that wait for others (issue 549); an API deployed before this app sends none
+        const waiting = (c.waiting_steps ?? []).filter((s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department));
         const others = openSteps.filter(
           (s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department) && !(s.task && above.has(s.task)),
         );
@@ -606,7 +609,11 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                               )}
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
-                            {t.kind !== "missing_approval" && <CommentThread code={c.code} taskId={t.id} title="Task comments" />}
+                            {t.kind !== "missing_approval" && (
+                              <Suspense fallback={<Loading />}>
+                                <CommentThread code={c.code} taskId={t.id} title="Task comments" />
+                              </Suspense>
+                            )}
                             {t.kind === "missing_approval" ? (
                               <Suspense fallback={<Loading />}>
                                 <MissedApproval id={t.id}>
@@ -667,6 +674,18 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                   { key: "due", header: "Due", render: (s) => <Due step={s} /> },
                   // issue 720: whoever decides on its time, e.g. a client admin, may not have the step itself
                   ...(others.some((s) => s.more_time) ? [{ key: "time", header: "Action", render: (s: OpenStep) => s.more_time && <MoreTime task={{ id: s.more_time, name: named(s) }} /> }] : []),
+                ]}
+              />
+            )}
+            {waiting.length > 0 && (
+              <DataTable<WaitingStep>
+                caption="Steps not open yet"
+                rows={waiting}
+                rowKey={(s) => String(waiting.indexOf(s))}
+                columns={[
+                  { key: "step", header: "Step", render: (s) => s.name },
+                  { key: "department", header: "Department", render: (s) => s.department },
+                  { key: "waits", header: "Waits for", render: (s) => leftText(s.triggers) },
                 ]}
               />
             )}

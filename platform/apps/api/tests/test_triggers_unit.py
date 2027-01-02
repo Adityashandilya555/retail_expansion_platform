@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, sandbox, triggers
+from zm_api import cases, sandbox, step_gates, triggers
 from zm_schema import flat_stages
 
 A1, A2 = ({"stage": "a", "step": k} for k in ("a1", "a2"))
@@ -164,3 +164,20 @@ def test_a_trigger_in_full_says_where_and_what_it_needs() -> None:
         "any of 3",
     ]
     assert of.any[1].full == 'A3 in A answered "Fine", or A over'
+
+
+def test_a_flow_without_waiting_steps_costs_the_engine_nothing() -> None:
+    doc = workflow(A1)
+    found = step_gates.still_waiting(None, doc, doc["flows"][0], "m", {})  # type: ignore[arg-type]
+    assert asyncio.run(found) == []
+
+
+def test_a_steps_own_triggers_read_the_steps_beside_it_too() -> None:
+    doc = workflow(A1)
+    flow = doc["flows"][0]
+    waits = step("b2", after=[A2, {"stage": "b", "step": "b1"}])
+    flow["stages"][1]["tasks"].append(waits)
+    found = triggers.of_step(doc, flow, waits, {}, {"b1": False})
+    assert [(t.waits_for, t.state) for t in found] == [("A2 in A", "open"), ("B1 in B1", "open")]
+    found = triggers.of_step(doc, flow, waits, {}, {"b1": True})  # over without its mark: skipped
+    assert found[1].state == "failed"
