@@ -24900,7 +24900,7 @@
     },
     "/owner/change-requests": {
       "get": {
-        "description": "Every client's requests, newest first, filtered by status and client; fewer than `limit`\nis the end.",
+        "description": "Every client's requests, the last one something happened to first, filtered by status and\nclient; fewer than `limit` is the end.",
         "operationId": "list_reviews_owner_change_requests_get",
         "parameters": [
           {

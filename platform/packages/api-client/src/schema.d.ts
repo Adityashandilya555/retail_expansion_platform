@@ -2752,8 +2752,8 @@ export interface paths {
         };
         /**
          * List Reviews
-         * @description Every client's requests, newest first, filtered by status and client; fewer than `limit`
-         *     is the end.
+         * @description Every client's requests, the last one something happened to first, filtered by status and
+         *     client; fewer than `limit` is the end.
          */
         get: operations["list_reviews_owner_change_requests_get"];
         put?: never;
