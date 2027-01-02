@@ -2647,12 +2647,35 @@ export interface paths {
         /**
          * Submit Task
          * @description Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-         *     first result instead of submitting again, so keep the key until an answer comes. 202
+         *     first result instead of submitting again, so keep the key until an answer comes. 202 with
+         *     `pending` when it is saved and takes longer than a few seconds to send: if it can't be sent
+         *     after all, the answers are the step's draft again and the sender gets a notice (issue 747). 202
          *     "Taken; its details are being saved" when the
          *     engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
          *     details are still being saved" while another step of the case is in that state.
          */
         post: operations["submit_task_app_tasks__task_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/take-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take Back
+         * @description Change a submission of mine that is saved and not sent yet (`sending: "waiting"` on the
+         *     step): its answers are the step's draft again. 409 once it is being sent.
+         */
+        post: operations["take_back_app_tasks__task_id__take_back_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12497,6 +12520,12 @@ export interface components {
              */
             release_version?: number | null;
             /**
+             * Sending
+             * @description I submitted it, and it is saved but not at the next step yet (issue 747): `waiting` for its
+             *     turn, when I can still take it back to change it, or `begun`.
+             */
+            sending?: ("waiting" | "begun") | null;
+            /**
              * Stage
              * @description Key of the stage the task belongs to.
              */
@@ -12605,6 +12634,12 @@ export interface components {
              * @description A missing-details request's: the release that asked for them.
              */
             release_version?: number | null;
+            /**
+             * Sending
+             * @description I submitted it, and it is saved but not at the next step yet (issue 747): `waiting` for its
+             *     turn, when I can still take it back to change it, or `begun`.
+             */
+            sending?: ("waiting" | "begun") | null;
             /**
              * Stage
              * @description Key of the stage the task belongs to.
@@ -17926,6 +17961,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SubmitOut"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    take_back_app_tasks__task_id__take_back_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

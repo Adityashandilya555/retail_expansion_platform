@@ -831,11 +831,11 @@ def test_no_answer_from_the_engine_keeps_it_pending_for_the_reconciler(
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", timeout_after)
         response = world.submit("bd1", first["id"], "lost-1", outcome="pass")
-    assert response.status_code == 503, response.text
+    assert response.status_code == 202, response.text
     second = world.task("bd1", "zm:audit_check", lost)
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", timeout_before)
-        assert world.submit("bd1", second["id"], "lost-2", outcome="fail").status_code == 503
+        assert world.submit("bd1", second["id"], "lost-2", outcome="fail").status_code == 202
     # a new key for a task whose submission is still being settled is refused
     again = world.submit("bd1", second["id"], "lost-3", outcome="fail")
     assert again.status_code == 409 and "being processed" in again.json()["detail"]
@@ -883,7 +883,7 @@ def test_a_hand_over_cancels_the_retry_and_keeps_its_answers_as_a_draft(
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", _no_answer)
         sent = world.submit("bd1", task["id"], "handed-1", outcome="fail", values=values)
-    assert sent.status_code == 503, sent.text
+    assert sent.status_code == 202, sent.text
     assert _hand_back(world, "bd1", task["id"]).status_code == 200
 
     status = "select status, attempts from app.submissions where idempotency_key = 'handed-1'"
@@ -927,7 +927,7 @@ def test_a_completion_that_lands_after_the_hand_over_is_saved(
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", queued)
         body = {"outcome": "pass", "values": {"audit_notes": "Fine"}}
-        assert world.submit("bd1", task["id"], "after-1", **body).status_code == 503
+        assert world.submit("bd1", task["id"], "after-1", **body).status_code == 202
     assert _hand_back(world, "bd1", task["id"]).status_code == 200
     status = "select status from app.submissions where idempotency_key = 'after-1'"
     asyncio.run(reconcile_all(older_than=0))
@@ -966,7 +966,7 @@ def _handed_twice(
                 claimed = world.http.post(f"/app/tasks/{task}/claim", headers=world.auth(user))
                 assert claimed.status_code == 200, claimed.text
             body = {"outcome": outcome, "values": {"audit_notes": notes}}
-            assert world.submit(user, task, f"{store}-{user}", **body).status_code == 503
+            assert world.submit(user, task, f"{store}-{user}", **body).status_code == 202
             assert _hand_back(world, user, task).status_code == 200
     if not second_sent:
         sent.pop()
@@ -1052,7 +1052,7 @@ def test_a_late_completion_is_found_however_long_the_worker_was_down(
     step = world.task("bd1", "zm:audit_check", done)["id"]
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", _no_answer)
-        assert world.submit("bd1", step, "done-1", outcome="fail").status_code == 503
+        assert world.submit("bd1", step, "done-1", outcome="fail").status_code == 202
     assert _hand_back(world, "bd1", step).status_code == 200
     claimed = world.http.post(f"/app/tasks/{step}/claim", headers=world.auth("leaver"))
     assert claimed.status_code == 200
@@ -1127,7 +1127,7 @@ def test_a_completion_that_lands_during_the_hand_over_stands(
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", queued)
         body = {"outcome": "pass", "values": {"audit_notes": "Fine"}}
-        assert world.submit("bd1", task["id"], "late-1", **body).status_code == 503
+        assert world.submit("bd1", task["id"], "late-1", **body).status_code == 202
         m.setattr(OperatonClient, "hand", after_it)
         refused = _hand_back(world, "bd1", task["id"])
     assert refused.status_code == 409 and "already submitted" in refused.json()["detail"]
@@ -2330,7 +2330,7 @@ def test_a_step_without_a_clear_engine_answer_holds_the_next_one_until_settled(
 
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", answer_lost)
-        assert world.submit("bd1", site["id"], values=values).status_code == 503
+        assert world.submit("bd1", site["id"], values=values).status_code == 202
     approve = world.task("bd2", "zm:bd_approve_details", code)
     detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
     assert detail["saving"] is True and detail["editable"] is False

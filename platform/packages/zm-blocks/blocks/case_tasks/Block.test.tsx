@@ -577,6 +577,40 @@ test("Take claims an unassigned step for me and the form stays", async () => {
   expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
 });
 
+test("a step on its way offers Edit, which opens its form again with the answers", async () => {
+  // issue 747: saved, and waiting for its turn to be sent
+  let sending: string | null = "waiting";
+  const said = "Saved. It's being sent to the next step, so you can close this page";
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd(sending ? { editable: false, read_only_reason: said } : {}, { assignee: "u-me", sending }),
+      "POST /app/tasks/t-dd/take-back": () => {
+        sending = null;
+        return new Response(null, { status: 204 });
+      },
+    },
+  });
+  expect(await screen.findByText(said)).toBeDefined();
+  expect(screen.queryByRole("group", { name: "Fill DD checklist" })).toBeNull();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Edit" }));
+  expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
+  expect(screen.queryByText(said)).toBeNull();
+});
+
+test("a step being sent already can't be edited", async () => {
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({ editable: false, read_only_reason: "Saved" }, { assignee: "u-me", sending: "begun" }),
+    },
+  });
+  expect(await screen.findByText("Saved")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+});
+
 test("a step held by someone else reads With <name>, with no actions", async () => {
   drawPage(tasksPage, {
     path: open,

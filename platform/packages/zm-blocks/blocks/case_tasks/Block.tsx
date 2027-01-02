@@ -308,9 +308,12 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       if (response.status !== 404) throw new Error("Couldn't load this task.");
       sender.forget(id);
       // the steps the site has now; with a form open its text can still be copied
-      if (!queries.getQueryData(["app", "task", id])) void queries.invalidateQueries({ queryKey: ["app", "case"] });
+      const had = queries.getQueryData<TaskDetail>(["app", "task", id]);
+      if (!had || had.task.sending) void queries.invalidateQueries({ queryKey: ["app", "case"] });
       throw new Error(GONE);
     },
+    // issue 747: on its way, it is gone from here once it was sent, or theirs again if that failed
+    refetchInterval: (q) => (q.state.data?.task.sending ? 5000 : false),
   });
   const code = task.data?.case.code;
   const files = useMemo(() => fileApi(api, { task_id: id }, code), [api, id, code]);
@@ -321,6 +324,19 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const why = useRef<HTMLTextAreaElement>(null); // why a clash is accepted (issue 481)
   const [unsaid, setUnsaid] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [taking, setTaking] = useState(false);
+  const takeBack = async () => {
+    setTaking(true);
+    try {
+      const { error } = await api.POST("/app/tasks/{task_id}/take-back", { params: { path: { task_id: id } } });
+      if (error) notifyError(error.detail ?? "Couldn't open it again.");
+      await Promise.all(["task", "tasks"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+    } catch {
+      notifyError("Couldn't reach the server.");
+    } finally {
+      setTaking(false);
+    }
+  };
   if (before) return <OnTheirWay id={id} />;
   if (task.isPending) return <Loading />;
   // one that only couldn't be read again stays open
@@ -395,9 +411,10 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
     // 202 (issue 446): the engine took the step, its details are still being saved
     if (earlier) notifyInfo("Submitted", "Your earlier answers had gone through. What you changed since wasn't sent.");
     else if (own.typedSince) notifyInfo("Submitted", `${name} is done with the answers you sent. What you changed since wasn't sent.`);
-    else if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
+    else if (response.status === 202) notifyInfo(data.status === "pending" ? "Saved" : "Taken", data.message ?? "Its details are being saved.");
     else if (data.status === "resolved") notifyInfo("Sent", "Your answers went back to the person who asked.");
     else notifyInfo("Submitted", `${name} is done.`);
+    if (data.status === "pending") queries.removeQueries({ queryKey: ["app", "task", id] }); // opened again, it shows no form first
     sender.done(id);
     await Promise.all([
       queries.invalidateQueries({ queryKey: ["app", "case"] }),
@@ -433,7 +450,16 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
         </Notice>
       )}
       <OnTheirWay id={id} />
-      {t.saving ? (
+      {t.task.sending ? (
+        // the message is read_only_reason too
+        t.task.sending === "waiting" && (
+          <Group>
+            <Button size="compact-sm" variant="default" loading={taking} onClick={() => void takeBack()}>
+              Edit
+            </Button>
+          </Group>
+        )
+      ) : t.saving ? (
         // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
         <Group>
           <Button size="compact-sm" variant="default" onClick={() => void task.refetch()}>

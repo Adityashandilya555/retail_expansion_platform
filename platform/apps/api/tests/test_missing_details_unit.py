@@ -723,8 +723,8 @@ def test_a_value_its_form_refuses_or_a_closed_request_changes_nothing(
     # a step that fills it too is still being saved (issue 477)
     under_way = request()
     f = filling(monkeypatch, under_way)
-    f.db.answers["select values from app.submissions"] = [
-        SimpleNamespace(values={"fire_noc": "N-2"})
+    f.db.answers["select status, values from app.submissions"] = [
+        SimpleNamespace(status="pending", values={"fire_noc": "N-2"})
     ]
     with pytest.raises(Conflict, match="still being saved"):
         asyncio.run(md.submit(f.ctx, ASHA, under_way.id, {"fire_noc": "N-1"}))

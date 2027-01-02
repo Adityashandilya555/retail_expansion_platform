@@ -532,7 +532,8 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     carls.item.item_key = None
     carls.release.version, carls.release.routing_vars = 1, {}
     row = {k: None for k in tasks.Submission.__dataclass_fields__}
-    row |= {"id": uuid.uuid4(), "submitted_by": CARL, "values": {}}
+    row |= {"id": uuid.uuid4(), "submitted_by": CARL, "values": {}, "status": "pending"}
+    row |= {"operaton_task_id": "t-1"}
     statuses: list[str] = []
 
     async def open_task(ctx: Any, uid: Any, task_id: str) -> Any:
@@ -540,6 +541,9 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return None
+
+    async def commit(*_: Any) -> Any:
+        return tasks.Submission(**row | {"status": "committed"})
 
     async def checked(*_: Any) -> Any:
         return {}, None, None, []
@@ -578,20 +582,24 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     monkeypatch.setattr(tasks, "_still_pending", pending)
     monkeypatch.setattr(tasks, "_complete", complete)
     for module, name in (
-        (tasks, "_submission"),
         (tasks, "refuse_if_unsaved"),
         (tasks, "refuse_self_approval"),
-        (tasks, "commit"),
         (uniques, "claim"),
         (handovers, "landed"),
-        (handovers, "settled"),
         (missing_details, "refuse_if_missing"),
         (reassign, "record"),
         (delegation, "_name"),
     ):
         monkeypatch.setattr(module, name, nothing)
     engine.claim = claim  # type: ignore[attr-defined]
-    ctx.db = SimpleNamespace(connect=begin, begin=begin)
+
+    async def submission(conn: Any, where: str, value: Any) -> Any:
+        return None if "idempotency_key" in where else tasks.Submission(**row)
+
+    monkeypatch.setattr(tasks, "_submission", submission)
+    monkeypatch.setattr(tasks, "_begun", nothing)
+    monkeypatch.setattr(tasks, "commit", commit)
+    ctx.db = type("Db", (), {"connect": staticmethod(begin), "begin": staticmethod(begin)})()
 
     async def race() -> Any:
         lock, middle, go, waits = asyncio.Lock(), asyncio.Event(), asyncio.Event(), asyncio.Event()

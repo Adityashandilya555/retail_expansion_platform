@@ -359,13 +359,15 @@ async def cancel(
     rows = (
         await conn.execute(
             text(
-                "update app.submissions set status = 'failed', last_error = :why,"
+                "update app.submissions set status = 'failed',"
+                # issue 747: without an error the engine never heard of it, so nothing can land
+                " last_error = case when last_error is null then :ended else :why end,"
                 " updated_at = now() where operaton_task_id = any(:ids) and status = 'pending'"
                 " and (cast(:only as uuid) is null or id = cast(:only as uuid))"
                 " returning id, case_id, task_def_key, operaton_task_id, form_key,"
                 ' release_version, "values", comment, submitted_by, created_at'
             ),
-            {"ids": list(task_ids), "why": HANDED_ON, "only": only},
+            {"ids": list(task_ids), "why": HANDED_ON, "ended": ENDED, "only": only},
         )
     ).all()
     for row in rows:

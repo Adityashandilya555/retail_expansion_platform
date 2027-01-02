@@ -402,6 +402,7 @@ def submission(**changes: Any) -> tasks.Submission:
         "submitted_by": uuid.uuid4(),
         "idempotency_key": "k",
         "assignment": {"assignee": None, "offered": [["finance__L1", ""]]},
+        "last_error": tasks.BEGUN,
     }
     return tasks.Submission(**{**base, **changes})
 
@@ -486,7 +487,12 @@ class Within:
     chain: list[dict] | None = None
     bosses: dict[str, str | None] = {}
 
+    sub: tasks.Submission | None = None
+
     async def execute(self, query: Any, params: dict[str, Any]) -> Any:
+        if "where id = :v" in str(query):  # the submission itself, read within the lock
+            row = self.sub.__dict__
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row))
         if "app.users" in str(query):
             row = {"name": f"Person {params['id']}", "manager": self.bosses[params["id"]]}
             return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row))
@@ -537,6 +543,10 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def nothing_shared(ctx: Any, sub: Any, values: Any) -> tuple[tuple[str, str], dict]:
         return ("MX-0054", "pi-1"), {}  # test_one_value.py has the fields two steps fill
 
+    async def sent_back(ctx: Any, sub: tasks.Submission) -> None:
+        out.append(("sent back",))  # test_sending_integration.py has what its sender gets
+
+    monkeypatch.setattr(tasks, "sent_back", sent_back)
     monkeypatch.setattr(one_value, "of_submission", nothing_shared)
     monkeypatch.setattr(reassign, "moving", moving)
     monkeypatch.setattr(handovers, "cancel", cancel)
@@ -556,7 +566,7 @@ def settle(
     bosses: dict[str, str | None] | None = None,
 ) -> str:
     """`chain`: the approval of the case's one step; `bosses`: each person's manager."""
-    Within.chain, Within.bosses = chain, bosses or {}
+    Within.chain, Within.bosses, Within.sub = chain, bosses or {}, sub
     ctx = SimpleNamespace(operaton=engine, client=SimpleNamespace(slug="pilot-local"), db=None)
     return asyncio.run(tasks._reconcile_one(ctx, sub))  # type: ignore[arg-type]
 
@@ -646,7 +656,7 @@ def test_reconcile_commits_only_the_submission_the_completion_names(ledger: list
     """Greptile on #614: an earlier one, cancelled as the step was handed on, completed the task."""
     engine, sub = FakeEngine(None, DONE), submission()
     engine.took = [str(uuid.uuid4())]
-    assert settle(engine, sub) == "failed" and ledger == [("status", "failed")]
+    assert settle(engine, sub) == "failed" and ledger == [("status", "failed"), ("sent back",)]
     engine.took = [str(sub.id)]
     assert settle(engine, sub) == "committed"
 
@@ -655,7 +665,7 @@ def test_reconcile_fails_one_whose_task_ended_otherwise(ledger: list) -> None:
     deleted = [{"endTime": "2026-10-22T10:00:00.000+0000", "deleteReason": "deleted"}]
     assert settle(FakeEngine(None, deleted), submission()) == "failed"
     assert settle(FakeEngine(None, []), submission()) == "failed"
-    assert ledger == [("status", "failed"), ("status", "failed")]
+    assert ledger == [("status", "failed"), ("sent back",)] * 2
 
 
 def test_reconcile_retries_an_open_task_once(ledger: list) -> None:
@@ -665,16 +675,27 @@ def test_reconcile_retries_an_open_task_once(ledger: list) -> None:
     assert ledger == [("attempt",), ("status", "completed"), ("commit",)]
 
 
+def test_a_submission_nobody_sent_yet_has_its_second_try_left(ledger: list) -> None:
+    """Issue 747: the API stopped before its turn, so the worker's is the first."""
+    engine = FakeEngine({"assignee": None}, [], OperatonError("complete", None, None))
+    assert settle(engine, submission(last_error=None)) == "retried"
+    assert engine.calls == ["get_task", "claim", "complete"] and ledger == []
+
+
 def test_reconcile_fails_an_open_task_after_one_retry(ledger: list) -> None:
     engine = FakeEngine({"assignee": None}, [])
     assert settle(engine, submission(attempts=1)) == "failed"
-    assert "complete" not in engine.calls and ledger == [("status", "failed")]
+    assert "complete" not in engine.calls
+    assert ledger == [("status", "failed"), ("sent back",)]
 
 
 def test_reconcile_never_completes_a_task_someone_else_holds(ledger: list) -> None:
     engine = FakeEngine({"assignee": "someone-else"}, [])
     assert settle(engine, submission()) == "cancelled"
-    assert engine.calls == ["get_task"] and ledger == [("cancelled", "t1")]
+    assert engine.calls == ["get_task"] and [e[0] for e in ledger] == [
+        "cancelled",
+        "submission_failed",
+    ]
     # tried once or not, the answers are kept for whoever has it (issue 506)
     assert settle(engine, submission(attempts=1)) == "cancelled"
     mine = submission()
@@ -688,7 +709,7 @@ def test_reconcile_retry_refused_fails_but_no_answer_waits(ledger: list) -> None
     assert settle(refused, submission()) == "failed"
     silent = FakeEngine({"assignee": None}, [], OperatonError("complete", None, None))
     assert settle(silent, submission()) == "retried"
-    assert ledger == [("attempt",), ("status", "failed"), ("attempt",)]
+    assert ledger == [("attempt",), ("status", "failed"), ("sent back",), ("attempt",)]
 
 
 def test_the_second_try_names_the_manager_of_the_person_in_these_answers(ledger: list) -> None:
@@ -761,7 +782,10 @@ def test_reconcile_never_takes_back_a_step_that_changed_hands(ledger: list, was:
     elif "0070" in was:
         sub = submission(assignment=None)
     assert settle(engine, sub) == "cancelled"
-    assert engine.calls == ["get_task"] and ledger == [("cancelled", "t1")]
+    assert engine.calls == ["get_task"] and [e[0] for e in ledger] == [
+        "cancelled",
+        "submission_failed",
+    ]
 
 
 def test_reconcile_keeps_a_first_try_that_lands_during_the_retry(ledger: list) -> None:
@@ -890,6 +914,13 @@ class FakeDb:
                     return SimpleNamespace(all=lambda: [])
                 if "exists" in sql:
                     return SimpleNamespace(scalar_one=lambda: db.stuck)
+                if sql.startswith("update app.submissions set last_error"):
+                    return None  # the engine hears of it now (issue 747)
+                if "where id = :v" in sql:  # as it is when its turn comes
+                    why = None if db.status == "pending" else handovers.ENDED
+                    now = {**db.row, "status": db.status, "last_error": why}
+                    found = SimpleNamespace(one_or_none=lambda: now)
+                    return SimpleNamespace(mappings=lambda: found)
                 if "idempotency_key = :v" in sql:
                     rows = SimpleNamespace(one_or_none=lambda: None)
                     return SimpleNamespace(mappings=lambda: rows)
@@ -1026,15 +1057,12 @@ def test_a_submit_that_meets_a_hand_over_sends_nothing_and_leaves_a_draft(
     async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> None:
         kept.append((task_ids, only))
 
-    async def settled(conn: Any, task_id: str, only: Any = None) -> None:
-        kept.append(([task_id], only))
-
     monkeypatch.setattr(handovers, "cancel", cancel)
-    monkeypatch.setattr(handovers, "settled", settled)
     with pytest.raises(errors.Conflict, match="saved as a draft"):
         asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-506"))
-    # not the new holder's; and never sent, so nobody waits for it to land
-    assert engine.calls == [] and kept == [(["t1"], ctx.db.row["id"])] * 2
+    # not the new holder's; the hand-over did it already if it came after
+    assert engine.calls == []
+    assert kept == ([(["t1"], ctx.db.row["id"])] if handed == "before" else [])
 
 
 def test_a_submit_on_a_busy_case_records_nothing_so_the_same_key_works_again(
@@ -1044,7 +1072,7 @@ def test_a_submit_on_a_busy_case_records_nothing_so_the_same_key_works_again(
     ctx, engine = _submit_world(monkeypatch, stuck=False)
 
     async def commit(ctx: Any, sid: uuid.UUID) -> Any:
-        return "saved"
+        return submission(status="committed", submitted_by=uuid.UUID(int=1))
 
     monkeypatch.setattr(tasks, "commit", commit)
 
@@ -1058,7 +1086,7 @@ def test_a_submit_on_a_busy_case_records_nothing_so_the_same_key_works_again(
             send()
     assert engine.calls == [] and ctx.db.inserted == 0
     ctx.db.free = True
-    assert send() == "saved" and engine.calls == ["complete"] and ctx.db.inserted == 1
+    assert send().status == "committed" and engine.calls == ["complete"] and ctx.db.inserted == 1
 
 
 def test_a_submit_does_all_of_it_within_the_cases_lock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1078,7 +1106,7 @@ def test_a_submit_does_all_of_it_within_the_cases_lock(monkeypatch: pytest.Monke
         monkeypatch.setattr(tasks, name, noted)
 
     async def saved(*_: Any) -> Any:
-        return "saved"
+        return submission(status="committed", submitted_by=uuid.UUID(int=1))
 
     monkeypatch.setattr(tasks, "commit", saved)
 
@@ -1150,7 +1178,7 @@ def test_an_answer_a_rule_asked_for_goes_with_what_is_computed_from_it(
         recorded.update(values)
 
     async def commit(ctx: Any, sid: uuid.UUID) -> tasks.Submission:
-        return submission()
+        return submission(status="committed", submitted_by=uuid.UUID(int=1))
 
     monkeypatch.setattr(tasks, "latest_values", latest)
     monkeypatch.setattr(tasks.uniques, "claim", claim)
@@ -1218,9 +1246,9 @@ def test_a_step_the_engine_gave_no_clear_answer_for_holds_up_the_others() -> Non
     ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
     assert asyncio.run(tasks.unsaved(ctx, uuid.UUID(int=2), "t2")) is True
     [(sql, params)] = seen
-    assert "status = 'pending' and (:alone or last_error is not null)" in sql
+    assert "status = 'pending' and (:alone or last_error <> :begun)" in sql
     assert "operaton_task_id <> :t" in sql
-    assert params == {"c": uuid.UUID(int=2), "t": "t2", "alone": False}
+    assert params == {"c": uuid.UUID(int=2), "t": "t2", "alone": False, "begun": tasks.BEGUN}
 
 
 def test_retry_commit_ignores_ids_that_arent_a_waiting_save() -> None:

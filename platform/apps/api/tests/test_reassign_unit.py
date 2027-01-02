@@ -125,7 +125,7 @@ class FakeConn:
         self.open = True
         text_ = str(sql)
         self.db.log.append(("sql", text_.split("(")[0].split(" from ")[0][:40], params))
-        if text_.startswith("select values from app.submissions"):
+        if text_.startswith("select status, values from app.submissions"):
             return self.db.on_the_way
         # `scalar_one`: the case's lock, free
         return SimpleNamespace(

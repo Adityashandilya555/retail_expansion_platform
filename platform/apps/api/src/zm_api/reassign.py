@@ -103,6 +103,12 @@ SUBMIT_IN_LINE = 20.0
 """The same for a submit: the page waits 30 seconds (`ANSWER_MS`) and then sends it again with its
 key, and one that nobody waits for any more only keeps the others waiting."""
 _turns: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
+_saves: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
+"""One more for saving a submit, which hardly ever asks the engine: it waits for no sending."""
+
+
+BUSY = "case_busy"
+"""The page that gets it with a 409 sends the same again by itself (`untilAnswered.ts`)."""
 
 
 class Busy(Conflict):
@@ -110,7 +116,7 @@ class Busy(Conflict):
 
     def __init__(self) -> None:
         super().__init__(
-            "Someone else is changing this case right now. Try again in a moment", code="case_busy"
+            "Someone else is changing this case right now. Try again in a moment", code=BUSY
         )
 
 
@@ -839,6 +845,7 @@ async def moving(
     *,
     on: AsyncConnection | None = None,
     in_line: float | None = None,
+    saving: bool = False,
 ) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
@@ -850,7 +857,8 @@ async def moving(
     would hang everyone else on the case too. `on`: the connection the caller holds already, for
     another lock: this one is taken on it too, and not on a second (#749), and its open transaction
     goes on. Without it, `AT_ONCE` of a client's run at once and the others wait in line, up to
-    `TURN_WAIT`, or `in_line` seconds: that is no wait for the case."""
+    `TURN_WAIT`, or `in_line` seconds: that is no wait for the case. `saving`: in the line of those
+    that only save (`_saves`)."""
     lock = f"zm_reassign:{case_id}"
     wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
     while on is not None:
@@ -869,7 +877,7 @@ async def moving(
     while True:
         asked = time.monotonic()
         # given back between two tries, so those waiting for one busy case hold up no other
-        async with _turn(ctx.db, last - asked), ctx.db.connect() as held:
+        async with _turn(ctx.db, last - asked, saving), ctx.db.connect() as held:
             until += time.monotonic() - asked
             got = await _try_lock(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
@@ -887,7 +895,9 @@ async def moving(
         wait = min(wait * 2, 0.25)
 
 
-def _line(db: AsyncEngine) -> asyncio.Semaphore:
+def _line(db: AsyncEngine, saving: bool = False) -> asyncio.Semaphore:
+    if saving:
+        return _saves.setdefault(db, asyncio.Semaphore(1))
     return _turns.setdefault(db, asyncio.Semaphore(AT_ONCE))
 
 
@@ -897,9 +907,9 @@ def full(ctx: ClientContext) -> bool:
 
 
 @asynccontextmanager
-async def _turn(db: AsyncEngine, up_to: float) -> AsyncIterator[None]:
+async def _turn(db: AsyncEngine, up_to: float, saving: bool) -> AsyncIterator[None]:
     """One of the client's `AT_ONCE` turns; no turn in time is answered as no connection is."""
-    turns = _line(db)
+    turns = _line(db, saving)
     try:
         async with asyncio.timeout(up_to):
             await turns.acquire()
@@ -941,12 +951,15 @@ async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:
 async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
     """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
     since (issue 506), so it is offered to others now."""
+    await refuse_if_offered_anew(ctx, view)
+    await ctx.operaton.claim(view.task["id"], str(user_id))
+
+
+async def refuse_if_offered_anew(ctx: ClientContext, view: tasks.TaskView) -> None:
     from zm_api import handovers  # it reads this module
 
-    task_id = view.task["id"]
-    if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
+    if tasks.offered_to(await ctx.operaton.identity_links(view.task["id"])) != view.offered:
         raise handovers.HandedOn(handovers.CHANGED)
-    await ctx.operaton.claim(task_id, str(user_id))
 
 
 @dataclass

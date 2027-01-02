@@ -404,13 +404,13 @@ def test_a_submit_gives_up_in_line_and_goes_through_when_sent_again(
             over = asyncio.Event()
 
             async def change() -> None:
-                async with reassign.moving(ctx, uuid.uuid4()):
+                async with reassign.moving(ctx, uuid.uuid4(), saving=True):
+                    saving.set()
                     await over.wait()
 
-            others = [asyncio.create_task(change()) for _ in range(reassign.AT_ONCE)]
-            async with asyncio.timeout(10):
-                while not reassign.full(ctx):  # noqa: ASYNC110
-                    await asyncio.sleep(0.01)
+            saving = asyncio.Event()
+            other = asyncio.create_task(change())
+            await asyncio.wait_for(saving.wait(), 10)
             refused = await send()
             ((kept,),) = vault_sql(
                 "pilot",
@@ -418,7 +418,7 @@ def test_a_submit_gives_up_in_line_and_goes_through_when_sent_again(
                 key["Idempotency-Key"],
             )
             over.set()
-            await asyncio.gather(*others)
+            await other
             return refused, await send(), kept, await send()
 
     refused, sent, kept, again = asyncio.run(race())
@@ -505,7 +505,7 @@ def test_a_correction_waits_for_a_submission_with_no_clear_answer(
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "complete", lost)
         seen = world.step("finn", code)["seen"]
-        assert world.submit("finn", finn, seen, area=1500).status_code == 503
+        assert world.submit("finn", finn, seen, area=1500).status_code == 202
 
     async def correct(area: int) -> Any:
         async with Stack() as stack:
