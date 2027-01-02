@@ -3,13 +3,14 @@
 import asyncio
 import json
 import logging
+from typing import Any
 
 import httpx
 import pytest
 import respx
 
 from zm_api import logs
-from zm_api.errors import NotFound
+from zm_api.errors import ApiError, NotFound
 from zm_api.operaton import OperatonClient, OperatonError, variables
 
 BASE = "http://operaton.test:8080/engine-rest"
@@ -465,6 +466,26 @@ def test_a_delete_racing_the_job_executor_is_retried(op: OperatonClient) -> None
     respx.delete(f"{BASE}/process-instance/pi-2").mock(return_value=other)
     with pytest.raises(OperatonError):
         run(op.delete_process_instance("pi-2"))
+
+
+@respx.mock
+def test_a_job_that_failed_is_told_from_one_that_is_gone(op: OperatonClient) -> None:
+    """Issue 697: both are a 404 (JobResourceImpl.executeJob), and only the words say which."""
+
+    def says(message: str) -> Any:
+        body = {"type": "InvalidRequestException", "message": message}
+        respx.post(f"{BASE}/job/j-1/execute").respond(404, json=body)
+        with pytest.raises(ApiError) as err:
+            run(op.execute_job("j-1"))
+        return err.value
+
+    assert isinstance(says("ENGINE-13033 No job found with id 'j-1'.'"), NotFound)
+    broken = says("Unknown property used in expression: ${amount > 5}")
+    assert isinstance(broken, OperatonError) and not broken.locked
+    assert broken.upstream_message == "Unknown property used in expression: ${amount > 5}"
+    raced = says("ENGINE-03005 Execution of 'DELETE Job' failed. Entity was updated by another"
+                 " transaction concurrently.")  # fmt: skip
+    assert isinstance(raced, OperatonError) and raced.locked
 
 
 @respx.mock

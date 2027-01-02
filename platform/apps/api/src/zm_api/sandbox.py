@@ -14,7 +14,9 @@ trace of what ran. `explain_flow`: the flow in words, no engine.
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import io
+import json
 import logging
 import re
 import time
@@ -46,6 +48,7 @@ from zm_schema import flat_stages, group_id
 from zm_schema.blocks import ASK, asked_field, stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
+from zm_schema.forms import submission_errors
 from zm_schema.groups import did_var, region_group, role_group
 from zm_schema.models import after_step, after_triggers, after_words
 from zm_schema.paths import Run
@@ -69,6 +72,32 @@ ORPHAN_AGE = timedelta(minutes=15)
 """A sandbox deployment older than this belongs to a call that never cleaned up."""
 UNSET = "The sandbox engine isn't set up, so the engine check can't run"
 DOWN = "The sandbox engine isn't answering, so the engine check can't run"
+
+
+class EngineFailed(BadRequest):
+    """The engine failed on the draft itself, and not on what a script sent (issue 697): the path is
+    broken. `at`: the mark of the move it failed at; `passed`: those of the moves before it."""
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        at: str,
+        step: str,
+        why: str,
+        passed: Sequence[str] = (),
+        engine: list[EngineMessage] | None = None,
+    ) -> None:
+        super().__init__(detail, engine=engine)
+        self.at, self.step, self.why, self.passed = at, step, why, list(passed)
+
+    @property
+    def broken(self) -> dict[str, str]:
+        return {"at": self.at, "step": self.step, "why": self.why}
+
+
+RELEASE_MARK = "release"
+"""The mark of the draft's deployment."""
 
 
 class Unavailable(Exception):
@@ -114,7 +143,13 @@ async def deployed(engine: OperatonClient, slug: str, release: Release) -> Async
         messages = _messages(e)
         if not messages:
             raise
-        raise BadRequest("The process engine refused the release", engine=messages) from None
+        raise EngineFailed(
+            "The process engine refused the release",
+            at=RELEASE_MARK,
+            step="",
+            why="; ".join(m.message for m in messages),
+            engine=messages,
+        ) from None
     try:
         yield deployment
     finally:
@@ -380,6 +415,8 @@ class Trace(BaseModel):
     ways: list[str] = []
     """The ways taken out of a skip rule's, a route's or a stage condition's gateway, as
     `<gateway>:<n>` (issue 490)."""
+    passed: list[str] = Field(default=[], exclude=True)
+    """The marks of the moves the engine took (`_Case.mark`)."""
     triggers: list[str] = []
     """How each step trigger started its stage: `<stage>:<from>:<step>[:<outcome>]:open`, the
     other stage still open, or `:not_met`, it had ended without that step."""
@@ -421,6 +458,9 @@ def _first_outcome(workflow: Mapping[str, Any], task_def_key: str) -> str | None
     return None
 
 
+SOMEONE = "00000000-0000-4000-8000-000000000000"
+
+
 class _Case:
     def __init__(
         self,
@@ -433,6 +473,15 @@ class _Case:
     ) -> None:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
         self.main_id, self.flow_key = main_id, flow_key
+        self.known: dict[str, Any] = {}
+        """The routing values the case has: with them a move is the same move in another run."""
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        """Each form the script filled in, and with what; an event's values under no form, as
+        later forms' limits read them too."""
+        self.passed: list[str] = [RELEASE_MARK]
+        self.now: tuple[str, str] = "", ""
+        """The mark and the step of the move being made."""
+        self.jobs_failed: dict[str, int] = {}
         self.held = False  # by a script's `hold`: the only way a sandbox case is held
         self.held_from = timedelta()  # the time passed when it was
         self.done: list[Traced] = []
@@ -475,6 +524,55 @@ class _Case:
         """The stages and steps a failed trigger skips or starts; another waits, or rejects the
         case (issue 546): it never starts."""
         self.triggers: list[str] = []
+
+    def fills(
+        self,
+        form: str,
+        values: Mapping[str, Any],
+        told: Mapping[str, Any],
+        outcome: str | None = None,
+    ) -> None:
+        """The script fills `form` in (`start:<flow>`, or a step's id), and the engine is `told`
+        so: its move begins. The form is kept as the client app sends it, with its button."""
+        button = {} if outcome is None else {f"{form}_outcome": outcome}
+        # a person is a place here (`with_places`), and an id in the form the app sends
+        people = {
+            k: SOMEONE for k in person_inputs(self.workflow) if isinstance(values.get(k), dict)
+        }
+        self.sent.append((form, {**values, **people, **button}))
+        self.learns(told)
+        self.begins(form, outcome)
+
+    def learns(self, told: Mapping[str, Any]) -> None:
+        """What the engine is told, whoever says it: a step, an event or a rule table; a field
+        emptied is no longer known."""
+        self.known = {k: v for k, v in {**self.known, **told}.items() if v is not None}
+
+    def begins(self, step: str, *how: Any) -> None:
+        """Marks a move: the step, how it was answered, and the routing values it was made with."""
+        said = json.dumps([self.flow_key, step, how, self.known], sort_keys=True, default=str)
+        self.now = f"{step}:{hashlib.sha256(said.encode()).hexdigest()[:16]}", step
+
+    def done_with(self) -> None:
+        if self.now[0]:
+            self.passed.append(self.now[0])
+            self.now = "", ""
+
+    def wrong(self) -> str | None:
+        """What a form would have refused of what the script sent: a real case never gets there, so
+        the engine's trouble with it says nothing about the draft."""
+        given: dict[str, Any] = {}  # what the case held by then, for the limits that read it
+        for form, values in self.sent:
+            plain = {k: v for k, v in values.items() if v is not None}
+            given = {k: v for k, v in {**given, **values}.items() if v is not None}
+            if (shape := self.release.forms.get(form)) is None:
+                continue
+            fields = {*shape.schema.get("properties", {}), *given}
+            given = tasks.with_computed({"schema": shape.schema}, given, fields)
+            if errors := submission_errors(shape.schema, plain, given=given):
+                said = ", ".join(f"{e['path'].lstrip('/')}: {e['message']}" for e in errors[:3])
+                return f"its form refuses what the script sends for '{form}' ({said})"
+        return None
 
     def check_budget(self) -> None:
         if time.monotonic() - self.began > BUDGET_SECONDS:
@@ -543,6 +641,7 @@ class _Case:
                 encode=tasks.encodes_lists(self.workflow),
                 counts=tasks.count_names(self.workflow),
             )
+            self.learns(engine_values)
             async with self.everywhere([task["processInstanceId"]], engine_values):
                 await self.engine.complete_external(task["id"], SOURCE, engine_values)
         return bool(found)
@@ -589,8 +688,16 @@ class _Case:
                 continue
             quiet = False
             for job in found:
-                with contextlib.suppress(ApiError):  # the job executor took it first
+                try:
                     await self.engine.execute_job(job["id"])
+                except OperatonError as e:
+                    if e.locked or e.upstream_message is None:
+                        continue  # the job executor took it first
+                    self.jobs_failed[job["id"]] = self.jobs_failed.get(job["id"], 0) + 1
+                    if self.jobs_failed[job["id"]] > 1:  # twice: it is the draft
+                        raise
+                except ApiError:  # gone: it was run meanwhile
+                    continue
             await asyncio.sleep(0.05)
 
     async def held_at(self, step: str | None = None) -> bool:
@@ -661,6 +768,9 @@ class _Case:
         outcome = outcome or _first_outcome(self.workflow, key)
         sent = with_places(self.workflow, values)
         if key in self.connectors:
+            names = self.release.routing_vars.get(key, [])
+            encode = tasks.encodes_lists(self.workflow)
+            self.fills(key, values, tasks.routing_values(names, sent, encode=encode), outcome)
             return await self.answer(task, sent, outcome)
         if outcome is not None:
             sent[f"{key}_outcome"] = outcome
@@ -673,6 +783,7 @@ class _Case:
             encode=tasks.encodes_lists(self.workflow),
             counts=tasks.count_names(self.workflow),
         )
+        self.fills(key, values, engine_values, outcome)
         self.done.append(await self.traced(task, outcome))
         async with self.everywhere([task["processInstanceId"]], engine_values):
             await self.engine.complete(task["id"], engine_values)
@@ -777,6 +888,8 @@ class _Case:
             async with self.everywhere(waiting, sent) as told:
                 told.taken = bool(await self._correlate(message, sent))
             if told.taken:
+                self.learns(sent)
+                self.sent.append(("", dict(checked)))
                 return None
         return f"nothing waits for {event}"
 
@@ -890,13 +1003,20 @@ async def simulate(
         key = f"SIM-{uuid.uuid4().hex[:12]}"
         n = 0  # the script step being run, from 1 (0 = the start)
         refused: list[Refused] = []
+        case = _Case(engine, workflow, release, key, "", flow_key)
         try:
+            case.fills(start_key, script.start, values)
             instance = await engine.start(main["id"], business_key=key, values=values)
-            case = _Case(engine, workflow, release, key, instance["id"], flow_key)
+            case.main_id = instance["id"]
             await case.settle(definitions)
+            case.done_with()
             moves = 0
             for n, step in enumerate(script.steps, 1):  # noqa: B007
                 case.check_budget()
+                if not (step.task or step.auto):
+                    move = step.model_dump(exclude_none=True)
+                    what = step.event or step.broadcast or step.control or step.advance or ""
+                    case.begins(what, move, len(case.done), str(case.offset))
                 if step.advance:
                     await case.advance(_duration(step.advance), definitions)
                 elif step.auto:
@@ -915,6 +1035,7 @@ async def simulate(
                         await case.complete(open_now[0], {}, None)
                         moves += 1
                         await case.settle(definitions)
+                        case.done_with()
                     # a held case's connector steps aren't handed out, so nothing looked open
                     stopped = moves >= MAX_STEPS
                     if held or (
@@ -954,6 +1075,7 @@ async def simulate(
                         await case.complete(matching[0], step.values, step.outcome, step.by)
                         moves += 1
                 await case.settle(definitions)
+                case.done_with()
                 if moves >= MAX_STEPS:
                     break
             open_tasks = [await case.traced(t, None) for t in await case.open_tasks()]
@@ -968,12 +1090,19 @@ async def simulate(
             )
             ways = await _ways(engine, key, way_names)
         except OperatonError as e:
-            if e.upstream_message is None and e.upstream_status is None:
-                raise  # the sandbox itself didn't answer: a 502, not the draft's fault
+            away = e.upstream_status is None or e.upstream_status in (502, 503, 504)
+            if away or (e.upstream_message is None and (e.upstream_status or 0) >= 500):
+                raise  # the sandbox itself, or what is before it, didn't answer: a 502, and not
+                # the draft's fault. The engine says why when it fails
             where = f"step {n}" if n else "the start or the final reads"
-            raise BadRequest(
-                f"The process engine failed at {where}: {e.upstream_message or e.op}"
-            ) from None
+            why = e.upstream_message or e.op
+            said = f"The process engine failed at {where}: {why}"
+            mark, at = case.now
+            if not mark or e.upstream_type == "InvalidRequestException":  # a read, or a bad value
+                raise BadRequest(said) from None
+            if wrong := case.wrong():
+                raise BadRequest(f"{said}. The script is wrong, not the draft: {wrong}") from None
+            raise EngineFailed(said, at=mark, step=at, why=why, passed=case.passed) from None
         status = found.get("case_status")
         stages = {
             st["key"]: found[f"m_{st['key']}"]
@@ -993,6 +1122,7 @@ async def simulate(
             broadcasts=broadcasts,
             ways=ways,
             triggers=case.triggers,
+            passed=case.passed,
         )
 
 

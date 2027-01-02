@@ -10,12 +10,14 @@ from typing import Any
 
 import pytest
 
-from zm_api import checks, connections, outbound
+from zm_api import checks, connections, drafts, outbound
 from zm_api.checks import Kept, Pass, decide
 from zm_api.errors import UnprocessableContent
 from zm_api.templates import load_templates
 from zm_schema import Gap, coverage, migrate
 from zm_schema.coverage import RULES
+
+from .test_publish_unit import matrix_retail
 
 pytestmark = pytest.mark.usefixtures("real_checks")
 
@@ -56,19 +58,75 @@ def test_a_setting_turns_a_check_up_or_down_but_never_one_that_cant_be_passed() 
     assert checks.stops_at("email_unchecked", kept, "rehearsal") == "release"
     for rule, found in RULES.items():
         if rule not in ("home_hero", "email_unchecked"):
-            want = None if found.passable else "release" if found.release_only else "publish"
+            want = (
+                None
+                if found.passable and not found.firm
+                else "release"
+                if found.release_only
+                else "publish"
+            )
             assert checks.stops_at(rule, kept, "live") == want, rule
 
 
 def test_a_check_set_to_warn_leaves_its_reason_on_each_release_it_would_have_stopped() -> None:
     """Review of #580: turned down, published and turned up again, it left no trace."""
-    kept = Kept({"paths_proved": "warn", "home_hero": "warn"}, relaxed={"paths_proved": BY})
-    gaps = [gap("paths_proved"), gap("home_hero")]
+    kept = Kept({"role_holder": "warn", "home_hero": "warn"}, relaxed={"role_holder": BY})
+    gaps = [gap("role_holder"), gap("home_hero")]
     live = {c.gap.rule: c for c in decide(gaps, kept, "live")}
-    assert live["paths_proved"].let("publish") == BY and not live["paths_proved"].stop("publish")
+    assert live["role_holder"].let("publish") == BY and not live["role_holder"].stop("publish")
     assert live["home_hero"].let("publish") is None  # it only warns by default
     [paths, _] = sorted(decide(gaps, kept, "rehearsal"), key=lambda c: c.gap.rule, reverse=True)
     assert paths.let("publish") is None and paths.let("release") == BY
+
+
+@pytest.mark.parametrize("stage", ["live", "rehearsal"])
+def test_untested_paths_cant_be_set_to_only_warn(stage: str) -> None:
+    """Issue 697: each release's own need a reason, also where an owner once set it to warn."""
+    kept = Kept({"paths_proved": "warn"}, relaxed={"paths_proved": BY})
+    [found] = decide([gap("paths_proved")], kept, stage)
+    assert found.stop("release") and found.relaxed is None
+    assert found.stop("publish") == (stage == "live")
+    [passed] = decide([gap("paths_proved")], Kept(passes={found.gap.id: BY}), stage)
+    assert not passed.stop("release")  # a reason for these still does
+
+
+@pytest.mark.parametrize("rule", ["path_broken", "connection_unset"])
+def test_a_broken_path_and_a_missing_connection_cant_be_passed(rule: str) -> None:
+    one = gap(rule)
+    [found] = decide([one], Kept({rule: "warn"}, {one.id: BY}), "live")
+    assert found.stop("publish") and found.passed is None
+    [trying] = decide([one], Kept(), "rehearsal")
+    assert not trying.stop("publish") and trying.stop("release")  # shown while it is tried
+
+
+def test_what_is_broken_is_cleared_by_the_same_move_and_by_no_other() -> None:
+    def fails(mark: str) -> dict[str, str]:
+        return {"at": mark, "step": mark, "why": "boom"}
+
+    assert drafts.still_broken([(fails("a"), ["release"]), (fails("b"), ["release"])]) == [
+        fails("a"),
+        fails("b"),
+    ]
+    assert drafts.still_broken([(fails("a"), []), (None, ["release", "a"])]) == []
+    assert drafts.still_broken([(fails("a"), []), (None, ["another"])]) == [fails("a")]
+    assert drafts.still_broken([(None, ["a"]), (fails("a"), [])]) == [fails("a")]  # it broke since
+
+
+def test_a_broken_path_names_the_step_and_the_engines_reason() -> None:
+    doc = matrix_retail()
+    runs = [
+        {"at": "x", "step": "legal_dd_checklist", "why": "No outgoing sequence flow"},
+        {"at": "y", "step": "start:store_launch", "why": "boom"},
+        {"at": "release", "step": "", "why": "bad expression"},
+    ]
+    one, start, refused = checks._broken(doc, runs)
+    name = next(
+        t["name"] for s in doc["flows"][0]["stages"] for t in s["tasks"]
+        if t.get("id") == "legal_dd_checklist"
+    )  # fmt: skip
+    assert one.message.startswith(f"A case fails after '{name}': No outgoing sequence flow")
+    assert "fails as it starts" in start.message and "refuses this draft" in refused.message
+    assert len({g.id for g in (one, start, refused)}) == 3
 
 
 def test_a_pass_covers_exactly_what_was_seen() -> None:

@@ -47,6 +47,7 @@ _TASK_FIELDS = (
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
 READ_AGAIN = 3
 """Times a read is asked again that met a write (`OperatonClient._call`)."""
+_LOCKED = re.compile(r"ENGINE-03005|updated by another transaction concurrently")
 _NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id|execution \S+ doesn't exist")
 
 
@@ -194,7 +195,9 @@ class OperatonClient:
                 kind, message = upstream.get("type"), str(upstream.get("message") or "")
                 code = upstream.get("code") if isinstance(upstream.get("code"), int) else None
                 error = _fault(kind, status, code)  # its words may quote a value (issue 703)
-                if status == 404 or (status == 500 and _NOT_FOUND.search(message)):
+                # a job that fails is a 404 as well (JobResourceImpl.executeJob), with its reason
+                failed = op == "execute_job" and message and not _NOT_FOUND.search(message)
+                if (status == 404 and not failed) or (status == 500 and _NOT_FOUND.search(message)):
                     raise NotFound("Not found")
                 details = upstream.get("details")
                 refused = OperatonError(
@@ -202,6 +205,8 @@ class OperatonClient:
                 )
                 refused.upstream_message = message or None
                 refused.upstream_code = code
+                if failed and _LOCKED.search(message):  # its type and code are lost on the way
+                    refused.upstream_type = "OptimisticLockingException"
                 raise refused
             if not response.content:
                 return None

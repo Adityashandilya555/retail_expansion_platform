@@ -117,13 +117,15 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | every flow has a **case page** (`layout: case`, `flow` set) | **error** |
 | every flow has a stage and every stage a step (#536: a draft may hold an empty one, nothing that runs may) | **error**, phase 3 |
 | a case can come to every step and every approval (`zm_schema/unreached.py`, #751): not one whose buttons all go past it, or whose rule can never hold; one only sent back to counts as reached | **error**, phase 3; a person may pass it |
+| no run failed on the draft itself (`path_broken`, #697): the engine failed at a step whose form would have taken what was sent, or refused the draft. Cleared by the same move with the same values, or by a change to the process | stops Release to client, and a live client's Publish; nobody can pass it |
+| every path was taken by a run (`paths_proved`): each release's own take a reason, and the check can't be set to only warn (#697) | the same, and a person may pass it |
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | no step replaces another's answer unseen: open at once, items of a for-each, or after a rule went by it (`zm_schema/overwrite.py`, #644) | stops Release to client, and a live client's Publish, where nobody is asked and a rule reads it; else a warning |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |
 | every lookup's source and every `options_from` list exists | error (#539) |
-| every connector step's connection is set in the console, and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |
+| every connector step's connection is set in the console (nobody can pass it, #697), and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |
 | every event's secret is set in the console (`hooks.py`) | stops Release to client, never a Publish (#542) |
 | a release is published and the draft has nothing left to publish; one full case was run to its end on it (`ready.py`) | stops Release to client, never a Publish (#542) |
 | every level and role a step needs has a real person (`ready.py`) | warns at Release to client: real people are invited only after it (#542) |

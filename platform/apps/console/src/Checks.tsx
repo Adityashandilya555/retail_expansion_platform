@@ -261,6 +261,9 @@ export function BuildChecks({ clientId }: { clientId: string }) {
               ? `Publish is stopped by: ${stops.map((c) => c.title).join(", ")}.`
               : "Nothing stops Publish."}
       </Text>
+      {(checks.data?.notes ?? []).map((note) => (
+        <Notice key={note} tone="warning" title={note} />
+      ))}
       <Passed checks={found} />
       {open && (
         <DataTable<SettingOut>

@@ -1843,11 +1843,18 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
                            paths: Any, ok: bool, by: Any, _release: str,
-                           process_sha: str) -> None:  # fmt: skip
+                           process_sha: str, *, broken: Any = None,
+                           passed: Any = ()) -> None:  # fmt: skip
         state.checks.append(
             {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok,
-             "process": process_sha}
+             "process": process_sha, "broken": broken, "passed": list(passed)}
         )  # fmt: skip
+
+    async def broken(_conn: Any, doc: Any, **_: Any) -> list[Any]:
+        now = process.digest(doc)
+        return drafts.still_broken(
+            [(c["broken"], c["passed"]) for c in state.checks if c["process"] == now]
+        )
 
     async def proved(_conn: Any, doc: Any, sha: str) -> set[str]:
         now = process.digest(doc)
@@ -1857,6 +1864,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
+    monkeypatch.setattr(drafts, "broken", broken)
     monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, None))
     return state
 
@@ -7100,6 +7108,7 @@ def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str,
     async def none(*_: Any) -> Any:
         return set()
 
+    monkeypatch.setattr(drafts, "broken", lambda *_, **__: asyncio.sleep(0, []))
     monkeypatch.setattr(drafts, "proved", none)
     try:
         publish._compile("held", held.doc, [], {})

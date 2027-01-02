@@ -5813,13 +5813,18 @@ async def _record(
     took: list[str],
     ok: bool,
     release: Any,
+    *,
+    broken: dict[str, str] | None = None,
+    passed: Sequence[str] = (),
 ) -> None:
-    """A proof record (#354): the run and the path ids it took, on the draft `doc` it ran."""
+    """A proof record (#354): the run and the path ids it took, on the draft `doc` it ran; where
+    the engine failed on the draft (issue 697), and the moves it got past."""
     now = process.digest(doc)
     async with ctx.db.begin() as conn:
         await drafts.record_check(
-            conn, sha, kind, flow, script, took, ok, None, release.digest(), now
-        )
+            conn, sha, kind, flow, script, took, ok, None, release.digest(), now,
+            broken=broken, passed=passed,
+        )  # fmt: skip
 
 
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
@@ -5830,14 +5835,22 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
     script = a.script.model_dump()
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
+    except sandbox.EngineFailed as e:
+        await _record(
+            ctx, doc, sha, "simulate", a.flow, script, [], False, release,
+            broken=e.broken, passed=e.passed,
+        )  # fmt: skip
+        raise
     except BadRequest:
-        # it proved nothing
+        # it proved nothing, and the draft isn't broken: the script was wrong
         await _record(ctx, doc, sha, "simulate", a.flow, script, [], False, release)
         raise
     finally:
         await engine.aclose()
     took = paths.taken(doc, sandbox.run_of(a.flow, trace))
-    await _record(ctx, doc, sha, "simulate", a.flow, script, took, True, release)
+    await _record(
+        ctx, doc, sha, "simulate", a.flow, script, took, True, release, passed=trace.passed
+    )
     return _ok(
         f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
     )
@@ -7431,6 +7444,9 @@ TOOLS: dict[str, Tool] = {
         " is in rehearsal; most of phases 8 and 9 are a person's to close) or null. Publish and"
         " Release decide these the same way. A gap with `passed` was let through by a person, for"
         " the reason it gives; only a person can, in the console."
+        " `path_broken` gaps (phase 7): the engine failed on the draft itself while a case took"
+        " that path; nobody can pass one: mend the step it names and run the same path again. A run"
+        " that failed because the script was wrong breaks nothing: mend the script."
         " `paths_proved` gaps (phase 7) name the paths (branches, routes, buttons that jump, skip"
         " rules, conditional stages, rejects, send-backs, waits, events, watches, broadcasts,"
         " connectors, a stage started by another's step and what happens when that step can't,"

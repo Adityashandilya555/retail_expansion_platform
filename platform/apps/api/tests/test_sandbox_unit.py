@@ -6,6 +6,7 @@ import copy
 import json
 import re
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -637,15 +638,164 @@ def test_an_engine_failure_in_a_step_comes_back_with_its_message_and_number() ->
     assert fake.deleted == ["d-1"]
 
 
-def test_a_sandbox_that_doesnt_answer_stays_a_502() -> None:
+def failing(task_id: str, said: str = "No outgoing sequence flow could be selected") -> FakeEngine:
+    """An engine that fails on the draft when this step is completed."""
+    fake = FakeEngine()
+    complete = fake.complete
+
+    async def fails(tid: str, values: Any) -> None:
+        if fake.open[0]["taskDefinitionKey"] == task_id:
+            error = OperatonError("complete", 500, "ProcessEngineException", None)
+            error.upstream_message = said
+            raise error
+        await complete(tid, values)
+
+    fake.complete = fails  # type: ignore[method-assign]
+    return fake
+
+
+def simulated(fake: FakeEngine, script: sandbox.Script, **forms: Any) -> Any:
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    built = replace(
+        release(), forms={**dict.fromkeys(release().forms, SimpleNamespace(schema={})), **forms}
+    )
+    return run(sandbox.simulate(fake, "pilot", workflow, built, "store_launch", script))  # type: ignore[arg-type]
+
+
+def test_an_engine_failure_says_which_move_broke_and_what_it_got_past() -> None:
+    """Issue 697: a broken path, and not one nobody tried."""
+    with pytest.raises(sandbox.EngineFailed, match="No outgoing sequence flow") as e:
+        simulated(failing("bd_review_draft"), one_step_script())
+    assert e.value.step == "bd_review_draft" and e.value.broken["why"].startswith("No outgoing")
+    assert e.value.passed[0] == sandbox.RELEASE_MARK and len(e.value.passed) == 2  # and the start
+    trace = simulated(FakeEngine(), one_step_script())
+    assert e.value.at in trace.passed  # the same move, once it is mended
+    assert "passed" not in trace.model_dump()  # the assistant has no use for it
+
+
+def test_a_script_the_form_refuses_breaks_nothing() -> None:
+    """The engine fails on a rule that reads what the script left out: no real case gets there."""
+    asks = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+    with pytest.raises(BadRequest, match="The script is wrong, not the draft") as e:
+        simulated(
+            failing("bd_review_draft"),
+            one_step_script(),
+            bd_review_draft=SimpleNamespace(schema=asks),
+        )
+    assert not isinstance(e.value, sandbox.EngineFailed) and "city: Required" in str(e.value)
+
+
+def test_a_person_named_by_their_place_is_no_wrong_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The form takes a person's id; a script has only their place to give (issue 498)."""
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    who = {"type": "object", "properties": {"buyer": {"type": "string", "format": "uuid"}}}
+    built = replace(release(), forms={"a": SimpleNamespace(schema=who)})
+    monkeypatch.setattr(sandbox, "person_inputs", lambda _: {"buyer"})
+    case = sandbox._Case(FakeEngine(), workflow, built, "k", "m", "store_launch")  # type: ignore[arg-type]
+    case.fills("a", {"buyer": {"department": "finance", "level": 3}}, {})
+    assert case.wrong() is None
+    case.fills("a", {"buyer": 7}, {})
+    assert "buyer" in (case.wrong() or "")
+
+
+def test_an_answer_over_an_earlier_forms_limit_is_the_scripts_fault() -> None:
+    """The real form refuses a cost above the budget of the step before, or one an event gave."""
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    shapes = {
+        k: {"properties": {f: {"type": "number"}}} for k, f in (("a", "budget"), ("b", "cost"))
+    }
+    built = replace(release(), forms={k: SimpleNamespace(schema=v) for k, v in shapes.items()})
+    asked: list[dict[str, Any]] = []
+
+    def errors(_schema: Any, _values: Any, given: Any = None) -> list[dict[str, str]]:
+        asked.append(dict(given))
+        return []
+
+    case = sandbox._Case(FakeEngine(), workflow, built, "k", "m", "store_launch")  # type: ignore[arg-type]
+    case.fills("a", {"budget": 100}, {})
+    case.sent.append(("", {"rent": 5}))  # an event's
+    case.fills("b", {"cost": 101}, {})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sandbox, "submission_errors", errors)
+        assert case.wrong() is None
+    assert asked == [{"budget": 100}, {"budget": 100, "rent": 5, "cost": 101}]
+
+
+def test_the_same_step_with_other_values_is_another_move() -> None:
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    case = sandbox._Case(FakeEngine(), workflow, release(), "k", "m", "store_launch")  # type: ignore[arg-type]
+    name = next(n for names in case.release.routing_vars.values() for n in names)
+
+    def mark(values: dict[str, Any], outcome: str | None, before: dict[str, Any] = {}) -> str:  # noqa: B006
+        case.known = {}
+        case.learns(before)  # an event, or an earlier step
+        told = {k: v for k, v in values.items() if k == name}
+        case.fills("a", values, told, outcome)
+        return case.now[0]
+
+    assert mark({name: 1}, "yes") == mark({name: 1, "a_note_no_rule_reads": "x"}, "yes")
+    assert len({mark({name: 1}, "yes"), mark({name: 2}, "yes"), mark({name: 1}, "no")}) == 3
+    # what an event said counts, and a field emptied is as one never filled
+    assert mark({}, "yes", {"amount": 5}) != mark({}, "yes", {"amount": 9})
+    assert mark({name: None}, "yes", {name: 1}) == mark({}, "yes") != mark({}, "yes", {name: 1})
+
+
+def test_a_broken_button_is_the_drafts_fault_when_the_form_asks_for_the_button() -> None:
+    """The client app sends the button with the form, so the script's answer is a whole one."""
+    asks = {
+        "type": "object",
+        "properties": {"bd_review_draft_outcome": {"type": "string"}},
+        "required": ["bd_review_draft_outcome"],
+    }
+    press = sandbox.ScriptStep(task="bd_review_draft", outcome="approve")
+    script = sandbox.Script(start={}, initiator_groups=[], steps=[press])
+    with pytest.raises(sandbox.EngineFailed):
+        simulated(failing("bd_review_draft"), script, bd_review_draft=SimpleNamespace(schema=asks))
+
+
+def test_a_job_that_fails_twice_is_the_drafts_fault_and_a_lost_race_isnt() -> None:
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+
+    class Jobs(FakeEngine):
+        def __init__(self, error: OperatonError, left: int) -> None:
+            super().__init__()
+            self.error, self.left = error, left
+
+        async def jobs(self, _query: Any) -> list[dict[str, Any]]:
+            return [{"id": "j"}] if self.left > 0 else []
+
+        async def execute_job(self, _id: str) -> None:
+            self.left -= 1
+            raise self.error
+
+    def settle(error: OperatonError, left: int) -> None:
+        engine = Jobs(error, left)
+        case = sandbox._Case(engine, workflow, release(), "k", "m", "store_launch")  # type: ignore[arg-type]
+        run(case._continue(["d"]))
+
+    broken = OperatonError("execute_job", 500, "ProcessEngineException", None)
+    broken.upstream_message = "Unknown property used in expression"
+    with pytest.raises(OperatonError):
+        settle(broken, 3)
+    lost = OperatonError("execute_job", 500, "OptimisticLockingException", None)
+    lost.upstream_message = "updated by another transaction"
+    settle(lost, 3)
+
+
+@pytest.mark.parametrize(
+    ("status", "said"), [(None, None), (503, None), (502, "Bad gateway"), (500, None)]
+)
+def test_a_sandbox_that_doesnt_answer_stays_a_502(status: int | None, said: str | None) -> None:
     workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
     fake = FakeEngine()
 
     async def complete(task_id, values):  # noqa: ANN001, ANN202
-        raise OperatonError("complete", None, None)
+        error = OperatonError("complete", status, None)
+        error.upstream_message = said
+        raise error
 
     fake.complete = complete  # type: ignore[method-assign]
-    with pytest.raises(OperatonError):
+    with pytest.raises(OperatonError):  # never a broken path, which nobody could pass
         run(sandbox.simulate(fake, "pilot", workflow, release(), "store_launch", one_step_script()))  # type: ignore[arg-type]
     assert fake.deleted == ["d-1"]
 

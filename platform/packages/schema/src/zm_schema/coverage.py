@@ -63,6 +63,8 @@ class Rule:
     """None: it only warns, until the client's owner sets it to stop."""
     passable: bool = True
     """False: nobody can pass it or turn it down, since nothing could run or be trusted."""
+    firm: bool = False
+    """It can't be set to only warn: each release's own problems are fixed or passed (issue 697)."""
     release_only: bool = False
     """Asked only of a client in rehearsal, about going live (issue 542): it may stop Release to
     client, never a Publish."""
@@ -99,12 +101,14 @@ RULES: dict[str, Rule] = {
     "home_hero": Rule(6, "Home and KPI tiles"),
     # issue 644: one a rule may go by and nobody is asked about; the others only advise
     "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
-    "paths_proved": Rule(7, "Paths not proved", "release"),
+    # made by the API, from the runs: the engine failed while a case took the path (issue 697)
+    "path_broken": Rule(7, "Paths that are broken", "release", passable=False),
+    "paths_proved": Rule(7, "Paths not proved", "release", firm=True),
     # made by the API: the engine that proves a draft, and the client's own database
     "sandbox_engine": Rule(7, "The engine check can't run", "live"),
     "role_holder": Rule(8, "Roles nobody holds", "release"),
     "new_role": Rule(8, "New roles to assign after Publish"),
-    "connection_unset": Rule(9, "Connections not set up", "release"),
+    "connection_unset": Rule(9, "Connections not set up", "release", passable=False),
     "connection_test": Rule(9, "Connections with no test that worked", "release"),
     # what Release to client asks besides (issue 542, `zm_api.ready`)
     "not_published": Rule(8, "Nothing published", "release", passable=False, release_only=True),
