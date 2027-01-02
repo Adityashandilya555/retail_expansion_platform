@@ -85,13 +85,22 @@ def put(
         sender.add_done_callback(line.senders.discard)
 
 
+def told(ctx: ClientContext, submission_id: UUID) -> bool:
+    """Its person was told that it is saved, and hears the rest only as a notice."""
+    one = _line(ctx).saved.get(submission_id)
+    return one is not None and one.late
+
+
 async def answer(ctx: ClientContext, sub: tasks.Submission, until: float) -> tasks.Submission:
     """What became of `sub`, with what the engine refused it for raised; still `pending` when that
-    isn't known by `until` (`time.monotonic`), or another process sends it."""
-    one = _line(ctx).saved.get(sub.id)
-    if one is None:
+    isn't known by `until` (`time.monotonic`). Another process may be sending it: the request
+    there began first, so its 202 comes first too, and that process gives the notice."""
+    while (one := _line(ctx).saved.get(sub.id)) is None:
         async with ctx.db.connect() as conn:
-            return await tasks._submission(conn, "id = :v", sub.id) or sub
+            sub = await tasks._submission(conn, "id = :v", sub.id) or sub
+        if sub.status not in tasks.UNFINISHED or time.monotonic() >= until:
+            return sub
+        await asyncio.sleep(0.5)
     try:
         await asyncio.wait({one.done}, timeout=max(0, until - time.monotonic()))
     except asyncio.CancelledError:
@@ -117,15 +126,14 @@ async def _work(line: _Line) -> None:
             continue
         except Exception as e:
             del line.saved[one.sub.id]
-            if not one.late:
-                one.done.set_exception(e)
-                continue
-            await _tell(one, e)
+            one.done.set_exception(e)
+            one.done.exception()  # read, or asyncio logs it when nobody waits for it
+            if one.late:
+                await _tell(one, e)
         else:
             del line.saved[one.sub.id]
-            if not one.late:
-                one.done.set_result(found)
-            elif found.status in ("completed", "committed"):
+            one.done.set_result(found)
+            if one.late and found.status in ("completed", "committed"):
                 await _tell(one, None)
         took = time.monotonic() - one.since
         if took > SLOW:
@@ -195,7 +203,7 @@ async def take_back(ctx: ClientContext, user_id: UUID, task_id: str) -> None:
         if sub is None or sub.status != "pending" or sub.last_error is not None:
             raise Conflict(SENT)
         async with held.begin():
-            await handovers.cancel(held, [task_id], only=sub.id)
+            await handovers.cancel(held, [task_id], only=sub.id, why=None)
             await held.execute(
                 text("update app.submissions set last_error = :why where id = :id"),
                 {"why": TAKEN_BACK, "id": sub.id},

@@ -90,6 +90,8 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
         raise Forbidden(view.read_only_reason or "You can't take this step")
     name = await _name(ctx, user_id)  # before it is theirs: nothing may fail after that (#749)
     async with reassign.moving(ctx, view.case.id) as conn:
+        if await handovers._live(conn, [task_id]):  # issue 747: it may wait for its turn
+            raise Conflict(handovers.SUBMITTED)
         try:
             await reassign.take(ctx, view, user_id)
         except ApiError as e:

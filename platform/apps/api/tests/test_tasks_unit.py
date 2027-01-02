@@ -529,7 +529,9 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def pending(conn: Any, sid: uuid.UUID) -> bool:
         return True
 
-    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> list[str]:
+    async def cancel(
+        conn: Any, task_ids: list[str], only: Any = None, why: str | None = None
+    ) -> list[str]:
         out.append(("cancelled", *task_ids))
         return ["fin_supervisor"]
 
@@ -543,9 +545,16 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def nothing_shared(ctx: Any, sub: Any, values: Any) -> tuple[tuple[str, str], dict]:
         return ("MX-0054", "pi-1"), {}  # test_one_value.py has the fields two steps fill
 
-    async def sent_back(ctx: Any, sub: tasks.Submission) -> None:
+    async def sent_back(ctx: Any, sub: tasks.Submission, *, reason: str) -> None:
         out.append(("sent back",))  # test_sending_integration.py has what its sender gets
 
+    async def view_of(*_: Any) -> None: ...
+
+    async def look_again(*_: Any) -> None:
+        out.append(("looked again",))
+
+    monkeypatch.setattr(tasks, "_view_of", view_of)
+    monkeypatch.setattr(tasks, "refuse_if_overtaken", look_again)
     monkeypatch.setattr(tasks, "sent_back", sent_back)
     monkeypatch.setattr(one_value, "of_submission", nothing_shared)
     monkeypatch.setattr(reassign, "moving", moving)
@@ -656,7 +665,7 @@ def test_reconcile_commits_only_the_submission_the_completion_names(ledger: list
     """Greptile on #614: an earlier one, cancelled as the step was handed on, completed the task."""
     engine, sub = FakeEngine(None, DONE), submission()
     engine.took = [str(uuid.uuid4())]
-    assert settle(engine, sub) == "failed" and ledger == [("status", "failed"), ("sent back",)]
+    assert settle(engine, sub) == "failed" and ledger == [("sent back",)]
     engine.took = [str(sub.id)]
     assert settle(engine, sub) == "committed"
 
@@ -665,7 +674,7 @@ def test_reconcile_fails_one_whose_task_ended_otherwise(ledger: list) -> None:
     deleted = [{"endTime": "2026-10-22T10:00:00.000+0000", "deleteReason": "deleted"}]
     assert settle(FakeEngine(None, deleted), submission()) == "failed"
     assert settle(FakeEngine(None, []), submission()) == "failed"
-    assert ledger == [("status", "failed"), ("sent back",)] * 2
+    assert ledger == [("sent back",)] * 2
 
 
 def test_reconcile_retries_an_open_task_once(ledger: list) -> None:
@@ -679,14 +688,15 @@ def test_a_submission_nobody_sent_yet_has_its_second_try_left(ledger: list) -> N
     """Issue 747: the API stopped before its turn, so the worker's is the first."""
     engine = FakeEngine({"assignee": None}, [], OperatonError("complete", None, None))
     assert settle(engine, submission(last_error=None)) == "retried"
-    assert engine.calls == ["get_task", "claim", "complete"] and ledger == []
+    assert engine.calls == ["get_task", "claim", "complete"]
+    assert ledger == [("looked again",)]
 
 
 def test_reconcile_fails_an_open_task_after_one_retry(ledger: list) -> None:
     engine = FakeEngine({"assignee": None}, [])
     assert settle(engine, submission(attempts=1)) == "failed"
     assert "complete" not in engine.calls
-    assert ledger == [("status", "failed"), ("sent back",)]
+    assert ledger == [("sent back",)]
 
 
 def test_reconcile_never_completes_a_task_someone_else_holds(ledger: list) -> None:
@@ -709,7 +719,7 @@ def test_reconcile_retry_refused_fails_but_no_answer_waits(ledger: list) -> None
     assert settle(refused, submission()) == "failed"
     silent = FakeEngine({"assignee": None}, [], OperatonError("complete", None, None))
     assert settle(silent, submission()) == "retried"
-    assert ledger == [("attempt",), ("status", "failed"), ("sent back",), ("attempt",)]
+    assert ledger == [("attempt",), ("sent back",), ("attempt",)]
 
 
 def test_the_second_try_names_the_manager_of_the_person_in_these_answers(ledger: list) -> None:

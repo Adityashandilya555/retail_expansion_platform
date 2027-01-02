@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import case_controls, reassign, sending, tasks
+from zm_api import case_controls, delegation, handovers, reassign, rework, sending, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict
 from zm_api.main import create_app
@@ -193,9 +193,13 @@ def test_what_a_stopped_api_had_saved_is_sent_by_the_worker(
         asked.append(task_id)
         raise OperatonError("get task", None, None)
 
+    async def one_pass() -> None:
+        async with api(world) as (_, ctx):
+            await tasks.reconcile(ctx, older_than=0)
+
     with monkeypatch.context() as m:
         m.setattr(OperatonClient, "get_task", silent)
-        asyncio.run(reconcile_all(older_than=0))
+        asyncio.run(one_pass())
     assert len(asked) == 2  # the other clients don't wait for thirty of these
 
     done = counted(monkeypatch, lambda: asyncio.sleep(0))
@@ -210,13 +214,13 @@ class Waiting:
     def __init__(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         self.world, self.code = world, world.start()
         self.step, self.monkeypatch = world.step("asha", self.code), monkeypatch
-        self.id = self.step["task"]["id"]
+        self.id, self.key = self.step["task"]["id"], str(uuid.uuid4())
 
     def run(self, meanwhile: Callable[[httpx.AsyncClient, ClientContext], Awaitable[Any]]) -> Any:
         real = tasks._sent
 
         async def go() -> Any:
-            turn = asyncio.Event()
+            turn = self.turn = asyncio.Event()
 
             async def held(*args: Any) -> Any:
                 await asyncio.wait_for(turn.wait(), 30)
@@ -225,7 +229,7 @@ class Waiting:
             with self.monkeypatch.context() as m:
                 m.setattr(tasks, "_sent", held)
                 async with api(self.world) as (http, ctx):
-                    saved = await submit(http, self.world, self.step)
+                    saved = await submit(http, self.world, self.step, self.key)
                     assert (saved.status_code, saved.json()["status"]) == (202, "pending")
                     got = await meanwhile(http, ctx)
                     turn.set()
@@ -336,15 +340,18 @@ def test_a_case_withdrawn_meanwhile_says_the_step_is_closed(
 
     async def ends(*_: Any) -> None:
         with engine_client("pilot") as op:
-            (running,) = op.get("process-instance", params={"businessKey": w.code}).json()
-            op.delete(f"process-instance/{running['id']}").raise_for_status()
+            ((running,),) = vault_sql(
+                "pilot", "select process_instance_id from app.cases where code = %s", w.code
+            )
+            op.delete(f"process-instance/{running}").raise_for_status()
 
     w.run(ends)
     assert sent([w.step])[w.id] == ("failed", tasks.GONE)
     assert w.told() == ["The step was closed before your answers were sent"]
+    # for the step a repair starts in its place, until the worker ends it (`step_drafts.unsent`)
     assert vault_sql(
-        "pilot", "select count(*) from app.step_drafts where operaton_task_id = %s", w.id
-    ) == [(0,)]
+        "pilot", "select values from app.step_drafts where operaton_task_id = %s", w.id
+    ) == [({"area": 1200},)]
 
 
 def test_a_submit_the_engine_refuses_later_comes_back_with_a_notice(
@@ -390,6 +397,152 @@ def test_nothing_else_of_the_case_changes_while_a_submit_waits(
     refused = w.run(others)
     assert (refused.status_code, refused.json()["code"]) == (409, reassign.BUSY), refused.text
     assert world.submit("finn", finn, finn["seen"], cost_budget=5).status_code == 200
+
+
+def test_nobody_takes_a_step_whose_submit_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = Waiting(world, monkeypatch)
+
+    async def take(_: httpx.AsyncClient, ctx: ClientContext) -> None:
+        with pytest.raises(Conflict, match="already submitted"):
+            await delegation.claim(ctx, uuid.UUID(world.ids["asha"]), w.id)
+
+    w.run(take)
+    assert sent([w.step])[w.id] == ("committed", tasks.BEGUN) and w.told() == []
+
+
+def event_saves(code: str, area: int) -> None:
+    """As an event or a connector does, which don't wait for a saved submit."""
+    vault_sql(
+        "pilot",
+        "insert into app.case_values (case_id, field, value, release_version)"
+        " select id, 'area', %s::jsonb, release_version from app.cases where code = %s"
+        " returning id",
+        str(area),
+        code,
+    )
+
+
+@pytest.mark.parametrize("area", [1500, 1200])
+@pytest.mark.parametrize("by", ["api", "worker"])
+def test_what_an_event_saved_meanwhile_is_not_overwritten(
+    world: World, monkeypatch: pytest.MonkeyPatch, by: str, area: int
+) -> None:
+    w = Waiting(world, monkeypatch)
+
+    async def event(_: httpx.AsyncClient, ctx: ClientContext) -> None:
+        event_saves(w.code, area)
+        if by == "worker":  # as after a stop: the API finds it settled
+            assert sum((await tasks.reconcile(ctx, older_than=0)).values()) == 1
+
+    w.run(event)
+    if area == 1200:  # what they sent too
+        assert sent([w.step])[w.id][0] == "committed" and w.told() == []
+        return
+    assert sent([w.step])[w.id][0] == "failed"
+    assert w.told() == [tasks.OVERTAKEN]
+    step = world.step("asha", w.code)
+    assert step["editable"] and step["prefill"] == {"area": 1200}
+    asked = world.submit("asha", step, step["seen"], area=1200)  # the page shows them both values
+    assert (asked.status_code, asked.json()["code"]) == (409, tasks.CHANGED_CODE), asked.text
+    seen = {**step["seen"], "area": asked.json()["changed"][0]["seen"]}
+    assert world.submit("asha", step, seen, area=1200).status_code == 200
+
+
+@pytest.mark.parametrize("by", ["api", "worker"])
+def test_a_step_paused_by_a_repair_meanwhile_is_not_sent(
+    world: World, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    w, done = Waiting(world, monkeypatch), counted(monkeypatch, lambda: asyncio.sleep(0))
+
+    async def repair(_: httpx.AsyncClient, ctx: ClientContext) -> None:
+        async def paused(*_: Any) -> str:
+            return "Legal was reopened"
+
+        monkeypatch.setattr(rework, "paused", paused)
+        if by == "worker":
+            await tasks.reconcile(ctx, older_than=0)
+
+    w.run(repair)
+    assert sent([w.step])[w.id][0] == "failed" and not done
+    assert w.told() == ["Legal was reopened"]
+
+
+def test_a_hand_over_after_the_api_stopped_tells_the_sender(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing in memory knows that they were told "Saved"."""
+    step = world.step("asha", world.start())
+    task, asha = step["task"]["id"], uuid.UUID(world.ids["asha"])
+
+    async def run() -> None:
+        async def never(*_: Any) -> None:
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(tasks, "_sent", never)
+        async with api(world) as (http, ctx):
+            assert (await submit(http, world, step)).status_code == 202
+            await asyncio.sleep(0.5)  # it was saved a little after it was asked for
+            async with ctx.db.begin() as conn:
+                await handovers.cancel(conn, [task])
+
+    asyncio.run(run())
+    assert vault_sql(
+        "pilot",
+        "select payload ->> 'user', payload ->> 'reason' from app.events where task_id = %s"
+        " and kind = 'submission_failed'",
+        task,
+    ) == [(str(asha), tasks.HANDED_ON)]
+
+
+@pytest.mark.parametrize("process", ["the same", "another"])
+def test_the_same_submit_sent_again_hears_what_became_of_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, process: str
+) -> None:
+    """Its first answer was lost on the way; the second comes once the engine is done."""
+    w = Waiting(world, monkeypatch)
+
+    async def again(http: httpx.AsyncClient, _: ClientContext) -> Any:
+        monkeypatch.setattr(sending, "ANSWER_IN", 10.0)
+
+        async def soon(client: httpx.AsyncClient) -> Any:
+            second = asyncio.create_task(submit(client, world, w.step, w.key))
+            await asyncio.sleep(0.5)
+            w.turn.set()
+            return await second
+
+        if process == "the same":
+            return await soon(http)
+        async with api(world) as (other, _):
+            return await soon(other)
+
+    answer = w.run(again)
+    assert (answer.status_code, answer.json()["status"]) == (200, "committed")
+
+
+def test_a_page_waits_by_itself_only_for_what_is_over_soon(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not for an answer the engine left open: the worker asks for it after two minutes."""
+    w = Waiting(world, monkeypatch)
+    finn = world.step("finn", w.code)
+
+    async def unclear(http: httpx.AsyncClient, _: ClientContext) -> Any:
+        vault_sql(
+            "pilot",
+            "update app.submissions set last_error = 'no answer' where operaton_task_id = %s"
+            " returning id",
+            w.id,
+        )
+        return await http.post(
+            f"/app/tasks/{finn['task']['id']}/submit",
+            json={"values": {"cost_budget": 5}, "seen": finn["seen"]},
+            headers={**world.auth("finn"), "Idempotency-Key": str(uuid.uuid4())},
+        )
+
+    refused = w.run(unclear)
+    assert (refused.status_code, refused.json()["code"]) == (409, None), refused.text
 
 
 def test_a_double_press_is_one_submission(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
