@@ -906,6 +906,33 @@ def test_what_escalating_by_hand_does_needs_someone_to_escalate_to(minimal: dict
     assert validate(minimal) == []
 
 
+def test_who_gives_more_time_is_a_ladder_that_climbs(minimal: dict[str, Any]) -> None:
+    """Issue 720."""
+    _levelled(minimal)
+    minimal["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    flow, task = minimal["flows"][0], _task(minimal)
+    good = {"rungs": [{"who": "level_above", "max_days": 3}, {"who": {"role": "cfo"}}]}
+    flow["extend_by"] = good | {"exceptions": [{"step": task["id"], "rungs": good["rungs"]}]}
+    flow["controls"] = {"hold": {"who": [{"initiator": True}], "extend_by": [{"role": "cfo"}]}}
+    assert validate(minimal) == []
+
+    def wrong(rungs: list[Any], exceptions: list[Any] | None = None) -> list[str]:
+        flow["extend_by"] = {"rungs": rungs, "exceptions": exceptions or []}
+        return [e.path for e in validate(minimal)]
+
+    top, at = {"who": "top_level", "max_days": 3}, "flows[0].extend_by"
+    assert wrong([{"who": "level_above"}, top]) == [f"{at}.rungs[0]"]  # the next is never asked
+    assert wrong([{"who": "level_above", "max_days": 3}, top]) == [f"{at}.rungs[1].max_days"]
+    assert wrong([{"who": {"role": "nobody"}}]) == [f"{at}.rungs[0].who"]
+    assert wrong([top], [{"rungs": [top]}]) == [f"{at}.exceptions[0]"]
+    assert wrong([top], [{"stage": "gone", "rungs": [top]}]) == [f"{at}.exceptions[0].stage"]
+    twice = {"step": task["id"], "rungs": [top]}
+    assert wrong([top], [twice, twice]) == [f"{at}.exceptions[1]"]
+    flow["extend_by"] = None
+    flow["controls"]["hold"]["extend_by"] = [{"role": "nobody"}]
+    assert [e.path for e in validate(minimal)] == ["flows[0].controls.hold.extend_by[0]"]
+
+
 def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) -> None:
     _levelled(minimal)
     t = _task(minimal)

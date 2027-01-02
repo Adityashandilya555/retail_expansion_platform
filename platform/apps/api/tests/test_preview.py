@@ -971,6 +971,19 @@ def test_a_manager_approval_goes_to_the_initiators_manager_else_the_fallback() -
     assert all(t.assignee is None or t.assignee.department == "budget" for t in above)
 
 
+def test_the_personas_of_a_screen_start_with_one_who_sees_it(
+    api: TestClient, state: dict[str, Any], rows: dict[str, Client]
+) -> None:
+    """Issue 740: for a link made while the draft couldn't be drawn, which names nobody."""
+    url = f"/owner/clients/{rows['pilot-local'].id}/preview/personas"
+    owner = bearer(token("owner", client=None))
+    plain = api.get(url, headers=owner).json()
+    asked = api.get(url, params={"screen": "page:legal"}, headers=owner).json()
+    assert plain[0]["key"] == "bd:1" and asked[0]["key"] == "legal:1"
+    assert sorted(p["key"] for p in asked) == sorted(p["key"] for p in plain)
+    assert api.get(url, params={"screen": "page:nope"}, headers=owner).status_code == 404
+
+
 def test_regions_and_roles_are_personas_by_header_and_listed_for_the_owner(
     api: TestClient, rows: dict[str, Client], state: dict[str, Any]
 ) -> None:

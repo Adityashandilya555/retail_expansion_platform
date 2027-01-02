@@ -48,18 +48,19 @@ export function LivePreview() {
   const renewNow = useRef<() => void>(() => undefined);
   const unanswered = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const chosen = useRef<string | null>(null);
+  const chosen = useRef<{ token: string; shows: string; open: string | null } | null>(null);
 
   /** Whom to ask the token for, and what the frame then shows. "Initiator only" has no seat of its own, so its token is
    * the first persona's, as in the client page's Preview. */
   const who = useCallback(async () => {
     if (asked.as && asked.as !== "initiator") return { token: asked.as, shows: asked.as };
-    if (chosen.current) return { token: chosen.current, shows: asked.as ?? chosen.current }; // the draft can't name anybody while it can't be drawn
-    const { data, error } = await api.GET("/owner/clients/{client_id}/preview/personas", { params: { path: { client_id: id } } });
+    const had = chosen.current; // the draft can't name anybody while it can't be drawn
+    if (had && (asked.as || had.open === asked.open)) return { token: had.token, shows: asked.as ?? had.shows };
+    const { data, error } = await api.GET("/owner/clients/{client_id}/preview/personas", { params: { path: { client_id: id }, query: asked.open ? { screen: asked.open } : {} } });
     const first = data?.find((p) => p.key !== "initiator")?.key;
     if (!first) throw new Error(error?.detail ?? "The draft has nobody to preview it as yet.");
-    chosen.current = first;
-    return { token: first, shows: asked.as ?? first };
+    chosen.current = { token: first, shows: (asked.open ? data?.[0]?.key : null) ?? first, open: asked.open }; // who sees that screen comes first
+    return { token: first, shows: asked.as ?? chosen.current.shows };
   }, [asked, id]);
 
   useEffect(() => {

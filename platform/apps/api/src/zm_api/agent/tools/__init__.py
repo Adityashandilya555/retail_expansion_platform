@@ -51,6 +51,7 @@ from zm_api import (
     connections,
     draft_diff,
     drafts,
+    overwritten,
     procedure,
     releases,
     sandbox,
@@ -84,6 +85,7 @@ from zm_schema import (
     paths,
     phases,
     picks,
+    process,
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
@@ -692,6 +694,28 @@ class EscalateLevel(_Args):
     """That level and the ones above it get the escalation."""
 
 
+class ExtendRung(_Args):
+    who: Literal["level_above", "top_level", "client_admins"] | LevelPerformer | RolePerformer
+    """`level_above`: the step's department above its level; `top_level`: that department's
+    highest level; `client_admins`; or a level (and above, with `or_above`) or a role by name."""
+    max_days: int | None = None
+    """The most days a step gets in all with their word; the last one alone may have no limit."""
+
+
+class ExtendException(_Args):
+    stage: str | None = None
+    step: str | None = None
+    """A stage or a step, one of them."""
+    rungs: list[ExtendRung]
+
+
+class ExtendPolicy(_Args):
+    rungs: list[ExtendRung]
+    """In order, each able to give more days than the one before."""
+    exceptions: list[ExtendException] = []
+    """Other people for one stage or one step; a step's beats its stage's."""
+
+
 class FlowPolicy(_Edit):
     """Only the keys you give change; a key given as null is removed (back to its default)."""
 
@@ -702,6 +726,9 @@ class FlowPolicy(_Edit):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release a step that isn't theirs; unset: `level_above`,
     with a reason. Replaced whole."""
+    extend_by: ExtendPolicy | None = None
+    """Who may give an open step more time than its deadline, and up to how many days; unset:
+    whoever may reassign the step, no limit. Replaced whole."""
     correct_by: list[CorrectLevel | CorrectRole] | None = None
     """Who may correct a submitted value of any step, each maybe `only` some fields; unset: client
     admins, any value."""
@@ -730,6 +757,8 @@ class HoldControl(_Args):
     dates and timers move by the time held, and days in stage leave it out; a due date read from a
     date field stays.
     `keep_running`: nothing moves, and what fell due while held happens on resume."""
+    extend_by: list[LevelPerformer | RolePerformer] | None = None
+    """Who alone may give a step more time while the case is held; left out: client admins."""
 
 
 class CloseControl(_Args):
@@ -3227,6 +3256,8 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
+                else value.model_dump(exclude_defaults=True)
+                if isinstance(value, ExtendPolicy)
                 else [
                     v if isinstance(v, str) else v.model_dump(exclude_defaults=True) for v in value
                 ]
@@ -3242,7 +3273,7 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     (`set_archiving`)."""
     fi = _flow(doc, a.flow)
     value = {
-        k: v.model_dump()
+        k: v.model_dump(exclude_none=True)
         for k, v in (("withdraw", a.withdraw), ("hold", a.hold), ("close", a.close))
         if v is not None
     }
@@ -5089,9 +5120,10 @@ def add_department_page(doc: Doc, a: DepartmentRef) -> Patch:
                 "hero": [{"block": "kpi_strip", "props": {"flow": flow, "tiles": tiles}}],
                 "main": [
                     {"block": "task_inbox", "props": {"scope": "team"}},
-                    {"block": "case_table", "props": {"flow": flow, "stages": stages}},
                 ],
                 "aside": [{"block": "stage_pipeline", "props": {"flow": flow}}],
+                # across the page: beside the aside its columns are squeezed (issue 731)
+                "below": [{"block": "case_table", "props": {"flow": flow, "stages": stages}}],
             },
         }
         patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
@@ -5306,6 +5338,17 @@ async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
 async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
     doc, sha = await _draft(ctx)
     return _ok(f"Flow {a.flow}", _dated(doc)["flows"][_flow(doc, a.flow)], draft_sha256=sha)
+
+
+async def list_overwritten(ctx: ClientContext, _: NoArgs) -> Result:
+    async with ctx.db.connect() as conn:
+        found = await overwritten.listed(conn)
+    said = (
+        f"{len(found)} places where one step replaced another's answer"
+        if found
+        else ("No step has replaced another's answer in the client's cases")
+    )
+    return _ok(said, [x.model_dump(mode="json") for x in found])
 
 
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
@@ -5672,11 +5715,12 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
             out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
         # issue 740: once the pages are placed, a person looks at each screen, by department
         rules = {c.gap.rule for c in found if c.phase <= 6 and c.stop("publish")}
-        if rules == {"screens_seen"}:
+        rehearsed = any(c.gap.rule == "screens_rehearsed" and c.stop("release") for c in found)
+        if rules == {"screens_seen"} or (phase is None and rehearsed):
             from zm_api import screens, settings  # it draws the draft, which imports these tools
 
             async with ctx.db.connect() as conn:
-                seen = await screens.listed(conn, ctx.client.slug, doc)
+                seen = await screens.listed(conn, ctx.client, doc)
             base = settings.console_base_url()
             if ask := screens.to_ask(doc, seen, ctx.client.id, base):
                 out["screens"] = ask
@@ -5768,6 +5812,7 @@ async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
 
 async def _record(
     ctx: ClientContext,
+    doc: Doc,
     sha: str,
     kind: str,
     flow: str | None,
@@ -5776,9 +5821,12 @@ async def _record(
     ok: bool,
     release: Any,
 ) -> None:
-    """A proof record (#354): the run and the path ids it took, on the draft it ran."""
+    """A proof record (#354): the run and the path ids it took, on the draft `doc` it ran."""
+    now = process.digest(doc)
     async with ctx.db.begin() as conn:
-        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None, release.digest())
+        await drafts.record_check(
+            conn, sha, kind, flow, script, took, ok, None, release.digest(), now
+        )
 
 
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
@@ -5790,12 +5838,13 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
     except BadRequest:
-        await _record(ctx, sha, "simulate", a.flow, script, [], False, release)  # proved nothing
+        # it proved nothing
+        await _record(ctx, doc, sha, "simulate", a.flow, script, [], False, release)
         raise
     finally:
         await engine.aclose()
     took = paths.taken(doc, sandbox.run_of(a.flow, trace))
-    await _record(ctx, sha, "simulate", a.flow, script, took, True, release)
+    await _record(ctx, doc, sha, "simulate", a.flow, script, took, True, release)
     return _ok(
         f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
     )
@@ -5828,7 +5877,7 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     rows = [n for n in rows if n]
     took = [f"rule:{a.key}:{n}" for n in rows]
     script = {"key": a.key, "values": a.values}
-    await _record(ctx, sha, "rule_test", None, script, took, True, release)
+    await _record(ctx, doc, sha, "rule_test", None, script, took, True, release)
     said = f"Row {rows[0]} matched" if len(rows) == 1 else "No row matched"
     if len(rows) > 1:
         said = f"Rows {', '.join(map(str, rows))} matched"
@@ -6202,6 +6251,14 @@ TOOLS: dict[str, Tool] = {
         " conversation_id (null outside the console) and undoes.",
         ChangeCount,
         read=list_changes,
+    ),
+    "list_overwritten": Tool(
+        "Where one step really replaced another's answer in the client's cases, rehearsal and live,"
+        " most often first: `field`, the steps (`first`, `then`), how many `times` and `cases`,"
+        " `last_at`, and the `rules` that read it. Never the answers themselves. `value_overwrite`"
+        " gaps say where it may happen; this says which of them do.",
+        NoArgs,
+        read=list_overwritten,
     ),
     "get_form": Tool(
         "One form: its sections, rows and cells, and the definitions of the fields on it.",
@@ -6741,6 +6798,7 @@ TOOLS: dict[str, Tool] = {
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
         " exceptions per stage or step; `holder`: whoever holds one may give it away),"
+        " give a step more time (extend_by: who, in order, each up to so many days),"
         " correct submitted values (correct_by), receive a"
         " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
         ' see "Taken by <name>" (taken_visible_to).'
@@ -6760,7 +6818,8 @@ TOOLS: dict[str, Tool] = {
         "Set who may withdraw a flow's running cases (they end as withdrawn, every open task"
         " goes; optionally with a required reason), who may put one on hold and resume it (its"
         " tasks can't be done and its timers wait; its deadlines wait too unless `clock` is"
-        " keep_running), and who may close one at any point with a reason (it ends as closed;"
+        " keep_running; `extend_by`: who may give a step more"
+        " time meanwhile), and who may close one at any point with a reason (it ends as closed;"
         " platform owners always may). All three replace what the flow"
         " has: send the ones to keep too; null = nobody.",
         FlowControlsIn,

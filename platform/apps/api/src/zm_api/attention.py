@@ -48,6 +48,7 @@ from zm_api import (
     hooks,
     notifications,
     one_value,
+    overwrite_reviews,
     reassign,
     rework,
     step_gates,
@@ -96,14 +97,16 @@ class AttentionItem(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     id: str
-    kind: Literal["incident", "unsaved", "waiting", "refused", "unheard"] = "incident"
+    kind: Literal["incident", "unsaved", "waiting", "refused", "unheard", "replaced"] = "incident"
     """`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
     instance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and
     the engine refused it, not for their answers; `id` is the submission's. No Retry: they send it
     again once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but
-    the engine can't go on with this one; no Retry, as it is tried again all the time."""
+    the engine can't go on with this one; no Retry, as it is tried again all the time.
+    `replaced` (issue 644): nothing is stuck; one person's answer replaced another's although a rule
+    reads it, `overwrite`, to accept or correct."""
     case_code: str
     flow: str | None
     """Null when the process has no case recorded (its start failed half-way): the owner's only."""
@@ -121,6 +124,7 @@ class AttentionItem(BaseModel):
     start: str | None = None
     """`waiting`: the key of the stage, or the id of the step, to start with
     `POST …/attention/{id}/start`."""
+    overwrite: overwrite_reviews.OverwriteOut | None = None
     _at: str = PrivateAttr("")
     # where it stopped, by the engine's own keys: `announce` tells causes apart by it, as two steps
     # may have one name
@@ -533,6 +537,33 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
     return sorted(out + unsaved, key=lambda a: a.since)
 
 
+async def replaced_items(ctx: ClientContext, user: UUID) -> list[AttentionItem]:
+    """Issue 644: for the client's admins alone, as they hold the case's own answers."""
+    rows = await overwrite_reviews.still_open(ctx)
+    if not rows:
+        return []
+    async with ctx.db.connect() as conn:
+        me = await tasks.person(conn, user)
+        workflows = await tasks._workflows(conn, {r.version for r in rows})
+    out = []
+    for r, seen in await overwrite_reviews.shown(ctx, rows, me.levels):
+        stage, step = where(workflows[r.version], r.flow, "", r.step)
+        out.append(
+            AttentionItem(
+                id=str(r.id),
+                kind="replaced",
+                case_code=r.code,
+                flow=r.flow,
+                stage=stage,
+                step=step,
+                since=r.at,
+                message=seen.reason or None,
+                overwrite=seen,
+            )
+        )
+    return out
+
+
 STUCK = "case_stuck"
 
 
@@ -662,9 +693,13 @@ routes = APIRouter(
 
 
 @routes.get("/attention")
-async def get_attention(ctx: ClientCtx) -> list[AttentionItem]:
-    """The cases a failed step holds up, the longest wait first. Client admins only."""
-    return await items(ctx, engine_messages=False)
+async def get_attention(
+    ctx: ClientCtx, uid: Annotated[UUID, Depends(client_admin)]
+) -> list[AttentionItem]:
+    """The cases a failed step holds up, and the answers one person replaced for another (issue
+    644), the longest wait first. Client admins only."""
+    found = await items(ctx, engine_messages=False) + await replaced_items(ctx, uid)
+    return sorted(found, key=lambda a: a.since)
 
 
 @routes.post("/attention/{incident}/retry", status_code=204)

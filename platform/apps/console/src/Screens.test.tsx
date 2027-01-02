@@ -64,6 +64,14 @@ function draw(props: Partial<Parameters<typeof ScreenBar>[0]> = {}) {
   return gone;
 }
 
+test("a screen only the rehearsal had is still to look at, and listed for Release to client alone", async () => {
+  const looked = api([HOME, one("page:legal", "Legal page", "rehearsed"), FORM]);
+  draw();
+  expect((await screen.findByRole("status")).textContent).toContain("only the rehearsal had it. 2 of 3 screens left");
+  await userEvent.setup().click(screen.getByRole("button", { name: "Looks right" }));
+  await waitFor(() => expect(looked).toHaveLength(1));
+});
+
 test("a screen the preview couldn't open can't be passed, and Next screen goes past it", async () => {
   api([HOME, LEGAL, FORM]);
   const gone = draw({ at: { screen: null, as: "legal:2", draft: "one" } });

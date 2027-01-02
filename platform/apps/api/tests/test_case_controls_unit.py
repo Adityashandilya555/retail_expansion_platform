@@ -15,6 +15,8 @@ from zm_api import case_controls, cases, tasks
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_compiler import process_key, withdraw_message
 
+from .conftest import lock_free
+
 CASE = tasks.Case(
     id=uuid.uuid4(),
     code="MX-0001",
@@ -431,3 +433,4 @@ def unlocked(monkeypatch: pytest.MonkeyPatch) -> None:
         return SimpleNamespace(code=code, archived_at=None)
 
     monkeypatch.setattr(endings, "locked", locked)
+    lock_free(monkeypatch)

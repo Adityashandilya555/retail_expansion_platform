@@ -2,45 +2,23 @@
 
 Every event is tagged with the request's `client` and `request_id` (the logs ContextVars) or the
 `client` of the log line that raised it; the worker also scopes each provisioning step (`client`,
-`step`) and each reconciled client. A request's body, cookies and Authorization header never
-leave, nor do stack-frame locals, and every string an event carries is scrubbed of DSN passwords,
-tokens and sealed secrets: a `log.exception` sends its raw exception text.
+`step`) and each reconciled client. A request's body, query, cookies and Authorization header never
+leave, nor do stack-frame locals. An error that quotes what a person typed is sent as `zm_api.quiet`
+writes it, and every string is scrubbed of passwords, tokens and sealed secrets, as in the logs.
 """
 
 import os
-import re
 from typing import Any
 
 import sentry_sdk
-from sentry_sdk.types import Event, Hint
+from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint
 
-from zm_api import logs
+from zm_api import logs, quiet
+from zm_api.secrets import scrub
 
 DROPPED_HEADERS = {"authorization", "cookie"}
-# ponytail: own patterns until #58's zm_api.secrets.scrub is on main; then reuse it here
-SECRETS = (
-    (re.compile(r"(://[^:/?#@\s]*:)[^@\s]+@"), r"\1***@"),  # postgresql://user:<password>@host
-    # libpq keywords and auth headers; a pattern to mask, not a credential
-    (re.compile(r"(?i)\b(password=|bearer\s+)\S+"), r"\1***"),  # NOSONAR python:S2068
-    # Fernet boxes, JWTs, Supabase / Anthropic / Resend keys
-    (
-        re.compile(r"gAAAAA[\w-]{20,}=*|eyJ[\w-]+\.[\w-]+\.[\w-]*|\b(?:sbp_|sk-ant-|re_)[\w-]{8,}"),
-        "***",
-    ),
-)
-
-
-def scrub(value: Any) -> Any:
-    """`value` with every string in it (dicts and lists walked) cleared of secrets."""
-    if isinstance(value, str):
-        for pattern, replacement in SECRETS:
-            value = pattern.sub(replacement, value)
-        return value
-    if isinstance(value, dict):
-        return {key: scrub(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [scrub(item) for item in value]
-    return value
+ADDRESS = ("url", "http.query", "http.fragment")
+"""What a trail's HTTP call says of its address: a stored file's names the file."""
 
 
 def before_send(event: Event, hint: Hint) -> Event:
@@ -55,11 +33,32 @@ def before_send(event: Event, hint: Hint) -> Event:
     request = event.get("request", {})
     request.pop("data", None)
     request.pop("cookies", None)
+    request.pop("query_string", None)  # what someone searched for
     if "headers" in request:
         request["headers"] = {
             k: v for k, v in request["headers"].items() if k.lower() not in DROPPED_HEADERS
         }
+    record = hint.get("log_record")
+    exc = (hint.get("exc_info") or (None, None, None))[1]
+    said = {type(e).__qualname__: quiet.instead(e) for e in quiet.chain(exc)}  # as Sentry names it
+    for value in event.get("exception", {}).get("values", []):
+        kind, package = str(value.get("type")), str(value.get("module")).partition(".")[0]
+        safe = (
+            said.get(kind) if kind in said else quiet.LEFT_OUT if package in quiet.QUOTE else None
+        )
+        if safe is not None:
+            value["value"] = safe
+    if record is not None and "logentry" in event:
+        event["logentry"] = {"message": quiet.message_of(record)}
     return scrub(event)
+
+
+def before_breadcrumb(crumb: Breadcrumb, hint: BreadcrumbHint) -> Breadcrumb:
+    """What happened before an error goes along with it: log lines and HTTP calls."""
+    if (record := hint.get("log_record")) is not None:
+        crumb["message"] = quiet.message_of(record)
+    crumb["data"] = {k: v for k, v in crumb.get("data", {}).items() if k not in ADDRESS}
+    return scrub(crumb)
 
 
 def init(**options: Any) -> bool:
@@ -78,6 +77,7 @@ def init(**options: Any) -> bool:
         # no sentry-trace / baggage headers to Operaton, Supabase, Anthropic, Railway or Resend
         trace_propagation_targets=[],
         before_send=before_send,
+        before_breadcrumb=before_breadcrumb,
         **options,
     )
     return True

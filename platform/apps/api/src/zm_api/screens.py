@@ -12,8 +12,11 @@ What was looked at is a `digest` of what the screen draws (`_drawn`): its blocks
 the fields, words and names in them, its menu name. So a changed screen is asked for again and only
 that one, a change elsewhere undoes nothing, and an undo brings the look back. A screen the live
 release already draws the same isn't asked for: a client published before this isn't asked to look
-at its old screens until one changes. The looks are `app.draft_checks` rows of kind `look`; what is
-missing is the build check `screens_seen` (`zm_api.checks`).
+at its old screens until one changes. What a rehearsal published is another matter: real users see
+it for the first time at Release to client, which asks for every screen nobody looked at
+(`screens_rehearsed`). The look of the whole app (theme, accent, backdrop) is the home page's. The
+looks are `app.draft_checks` rows of kind `look`; what is missing is the build check `screens_seen`
+(`zm_api.checks`).
 """
 
 import asyncio
@@ -36,8 +39,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import cases, drafts, preview, preview_mock, releases, tasks, ui
 from zm_api.context import ClientContext, OwnerCtx, Preview, owner_router
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
+from zm_api.registry import Client
 from zm_api.releases import ReleaseRow
-from zm_schema import audience, page_names
+from zm_schema import audience, page_names, picks
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.coverage import Gap
 
@@ -70,17 +74,19 @@ def _flows(doc: Doc) -> list[Mapping[str, Any]]:
 def _steps(
     doc: Doc, flow: Mapping[str, Any]
 ) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
-    """Each step someone fills a form in, with its stage: an approver's own form (issue 505) and
-    a broadcast's too, as `cases.step_forms` has them. An approver's step names its approver as
-    `performer`, and how the approval decides as `decides`."""
+    """Each step with something to fill in or to decide on, with its stage: one with a form, or that
+    shows values; an approver's (with a form of its own, issue 505, or the answers it approves) and
+    a broadcast's too, as `cases.step_forms` has them. One that only has buttons isn't a
+    screen. An approver's step names its approver as `performer`, and how the approval decides as
+    `decides`."""
     stages = flow.get("stages", [])
     for stage in stages:
         for step in tasks_in(stage_steps(stage)):
-            if step.get("form"):
+            if step.get("form") or step.get("show"):
                 yield stage, step
             yield from ((stage, x) for x in _approver_steps(doc, step))
     for b in flow.get("broadcasts") or []:
-        if b["step"].get("form"):
+        if b["step"].get("form") or b["step"].get("show"):
             yield next((s for s in stages if s["key"] == b["stages"][0]), {}), b["step"]
 
 
@@ -88,10 +94,11 @@ def _approver_steps(doc: Doc, task: Doc) -> Iterator[Mapping[str, Any]]:
     approval = task.get("approval") or {}
     steps = preview_mock.approval_steps(doc, task)
     for step, link in zip(steps, approval.get("chain") or [], strict=True):
-        if link.get("form"):
+        own = link.get("form")
+        if own or task.get("form") or task.get("show"):
             decides = {k: v for k, v in approval.items() if k != "chain"}
             performer = {"level": 1, **step["approver"]}
-            yield {**step, "form": link["form"], "performer": performer, "decides": decides}
+            yield {**step, "form": own, "performer": performer, "decides": decides}
 
 
 def screens(doc: Doc) -> list[Screen]:
@@ -109,7 +116,11 @@ def screens(doc: Doc) -> list[Screen]:
         if (flow.get("start") or {}).get("form"):
             out.append(Screen(f"start:{flow['key']}", f"New {noun} form"))
         out += [
-            Screen(f"step:{t['id']}", f"{t.get('name') or t['id']} form", s.get("department"))
+            Screen(
+                f"step:{t['id']}",
+                f"{t.get('name') or t['id']} {'form' if t.get('form') else 'step'}",
+                s.get("department"),
+            )
             for s, t in _steps(doc, flow)
         ]
     return list({s.key: s for s in out}.values())  # a page two menu items open is one screen
@@ -137,6 +148,22 @@ def _meets(who: Preview, entry: Mapping[str, Any]) -> bool:
             return mine in entry["levels"]
         return mine == level or bool(mine and entry.get("or_above") and mine > level)
     return entry.get("role") in who.roles
+
+
+def _takers(doc: Doc, flow: Doc, step: Doc) -> list[Mapping[str, Any]]:
+    """Whom a step may go to: its performer's level or role; whoever may start its flow, for a
+    step of the case's starter; whoever the picker of its field lists, and its fallback."""
+    does = _performer(step)
+    if does.get("initiator"):
+        return list(flow["start"].get("performers") or [])
+    field = does.get("from_field") or does.get("people_from_field")
+    if field is None:
+        return [does]
+    listed = picks.entries(doc.get("fields", {}).get(field, {}).get("pick_from"))
+    named = [{"level": 1, "or_above": True, **e} for e in listed]
+    if not named and (department := tasks.pickable_department(flow, field)):
+        named = [{"department": department, "level": 1, "or_above": True}]
+    return [*named, *([does["fallback"]] if does.get("fallback") else [])]
 
 
 def _first(people: Sequence[Preview], named: Sequence[Mapping[str, Any]]) -> Preview | None:
@@ -191,16 +218,14 @@ def persona_for(doc: Doc, screen: Screen) -> str:
             *(_performer(t) for _, t in _steps(doc, flow)),
         ]
         found = _first(people, named)
-    else:
-        flows = _flows(doc)
-        step = next((t for f in flows for _, t in _steps(doc, f) if t["id"] == key), {})
-        flow = next((f for f in flows if f["key"] == key), {})
-        named = [_performer(step)]
-        if kind == "start":
-            named = flow["start"].get("performers") or []
-        if any(e.get("initiator") for e in named):
-            return "initiator"
+    elif kind == "start":
+        named = next(f for f in _flows(doc) if f["key"] == key)["start"].get("performers") or []
         found = _first(people, named)
+        if found is None and any(e.get("initiator") for e in named):
+            return "initiator"
+    else:
+        flow, step = next((f, t) for f in _flows(doc) for _, t in _steps(doc, f) if t["id"] == key)
+        found = _first(people, _takers(doc, flow, step))
     # a person a field names, or anyone at all: someone of the step's department, else the first
     found = found or next(iter([*own, *people]), None)
     return "initiator" if found is None else preview.key(found)
@@ -354,7 +379,15 @@ def _drawn(doc: Doc, release: ReleaseRow, screen: Screen, who: Preview) -> Any:
             for n in apps["nav"]
             if n["page"] == key and audience.admits(n.get("visible_to"), who.levels, roles)
         ]
-        return [menu, _page(doc, release, _by_key(apps["pages"])[key], who, hidden)]
+        drawn = [menu, _page(doc, release, _by_key(apps["pages"])[key], who, hidden)]
+        # the first page of a role's menu is its home, which stands for the look of them all
+        seen = (
+            n["page"]
+            for n in apps["nav"]
+            if audience.admits(n.get("visible_to"), who.levels, roles)
+        )
+        look = [apps.get(k) for k in ("theme", "accent", "backdrop")]
+        return [*drawn, look] if next(seen) == key else drawn
     if kind == "case":
         flow = _by_key(_flows(doc))[key]
         found = (p for p in apps.get("pages", []) if p.get("layout") == "case")
@@ -367,18 +400,11 @@ def _drawn(doc: Doc, release: ReleaseRow, screen: Screen, who: Preview) -> Any:
         form = ui.start_form(release, key, who.levels, _person(who).groups)
         return form and [_nouns(flow), form.model_dump(mode="json")]
     step = next(t for f in _flows(doc) for _, t in _steps(doc, f) if t["id"] == key)
-    if _open_to(step) and not _meets(who, step["performer"]):
-        return None
     form = tasks.visible_form(release.forms[key], who.levels)
     shown = [_field(doc, f, hidden) for f in form["schema"].get("x-zm-show", [])]
     outcomes = [[o["id"], o.get("label")] for o in step.get("outcomes") or []]
     decides = [step["decides"]] if "decides" in step else []
     return [step.get("name"), form, shown, outcomes, *decides]
-
-
-def _open_to(step: Doc) -> bool:
-    """Whether a level or a role does the step, rather than whoever a field or the start names."""
-    return bool({"department", "role"} & (step.get("performer") or {}).keys())
 
 
 @dataclass(frozen=True)
@@ -405,15 +431,15 @@ def looks(release: ReleaseRow) -> list[Look]:
     people = preview.people_of(doc)
     out = []
     for screen in screens(doc):
-        # one a field or the starter picks can be anybody: it is looked at as one person
         only = persona_for(doc, screen)
         theirs = people
         kind, _, key = screen.key.partition(":")
-        if kind == "step":
-            if not _open_to(
-                next(t for f in _flows(doc) for _, t in _steps(doc, f) if t["id"] == key)
-            ):
-                theirs = [_as(doc, only)]
+        if kind == "step":  # each who may get it, by level, by the picker of a field or as starter
+            flow, step = next(
+                (f, t) for f in _flows(doc) for _, t in _steps(doc, f) if t["id"] == key
+            )
+            named = _takers(doc, flow, step)
+            theirs = [p for p in people if any(_meets(p, e) for e in named)] or [_as(doc, only)]
         elif kind == "start" and only == "initiator":
             theirs = [_as(doc, only)]
         groups: OrderedDict[str, list[Preview]] = OrderedDict()
@@ -453,7 +479,7 @@ def _looks(release: ReleaseRow) -> list[Look]:
 
 # --- who looked, and what is left ----------------------------------------------------------------
 
-State = Literal["looked at", "changed since", "not yet", "as published"]
+State = Literal["looked at", "changed since", "not yet", "rehearsed", "as published"]
 
 
 @dataclass(frozen=True)
@@ -467,12 +493,20 @@ class Seen:
 
     @property
     def left(self) -> bool:
+        """Publish waits for it."""
         return self.state in ("changed since", "not yet")
 
+    @property
+    def unseen(self) -> bool:
+        """Nobody looked at it: Publish waits for it, or Release to client does."""
+        return self.left or self.state == "rehearsed"
 
-async def listed(conn: AsyncConnection, slug: str, doc: dict[str, Any]) -> list[Seen]:
+
+async def listed(conn: AsyncConnection, client: Client, doc: dict[str, Any]) -> list[Seen]:
     """Each screen of the draft `doc` and whether a person looked at it as it is now; 422 while
     the draft can't be drawn."""
+    slug = client.slug
+    as_it_was: State = "rehearsed" if client.stage == "rehearsal" else "as published"
     published = await releases.published_fields(conn)
     live = await releases.active_release(conn)
 
@@ -505,7 +539,7 @@ async def listed(conn: AsyncConnection, slug: str, doc: dict[str, Any]) -> list[
             by, at = looked[x.key]
             out.append(Seen(x, "looked at", draft, by, at))
         elif x.key in before:
-            out.append(Seen(x, "as published", draft))
+            out.append(Seen(x, as_it_was, draft))
         else:
             known = once | {screen for screen, _ in before}
             out.append(Seen(x, "changed since" if x.screen.key in known else "not yet", draft))
@@ -513,16 +547,21 @@ async def listed(conn: AsyncConnection, slug: str, doc: dict[str, Any]) -> list[
 
 
 async def gaps(conn: AsyncConnection, at: "Subject") -> list[Gap]:
-    """`screens_seen`: the screens nobody looked at as they are now. A draft that can't be drawn
-    has errors that stop it anyway."""
+    """`screens_seen`: the screens nobody looked at as they are now; `screens_rehearsed`: those
+    only a rehearsal published, which real users see from Release to client on. A draft that
+    can't be drawn has errors that stop it anyway."""
     try:
-        found = await listed(conn, at.ctx.client.slug, dict(at.doc))
+        found = await listed(conn, at.ctx.client, dict(at.doc))
     except UnprocessableContent:
         return []
-    said = {"changed since": "changed since somebody looked at it", "not yet": "not looked at yet"}
+    said = {
+        "changed since": "changed since somebody looked at it",
+        "not yet": "not looked at yet",
+        "rehearsed": "published in the rehearsal, and not looked at yet",
+    }
     return [
         Gap(
-            "screens_seen",
+            "screens_seen" if x.left else "screens_rehearsed",
             "warning",
             f"screens.{x.look.screen.key}",
             f"{x.look.screen.name}, as {_roles(x.look)}: {said[x.state]}",
@@ -531,7 +570,7 @@ async def gaps(conn: AsyncConnection, at: "Subject") -> list[Gap]:
             about=x.look.digest,
         )
         for x in found
-        if x.left
+        if x.unseen
     ]
 
 
@@ -546,7 +585,7 @@ def to_ask(
     """For the assistant (`next_steps`): the screens of the first department that has one left, to
     ask for in one message, and how many are left in all; None when none is."""
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
-    left = [x for x in seen if x.left]
+    left = [x for x in seen if x.unseen]
     by: dict[str | None, list[Seen]] = {}
     for x in left:
         by.setdefault(x.look.screen.department, []).append(x)
@@ -594,7 +633,8 @@ class ScreenOut(BaseModel):
     roles: list[str]
     """And by name."""
     state: State
-    """`as published`: the live release draws the same, so nobody is asked."""
+    """`as published`: the live release draws the same, so nobody is asked. `rehearsed`: a release
+    of the rehearsal does, so Publish doesn't ask, and Release to client does."""
     digest: str
     """What it draws now: sent back with a look."""
     draft: str
@@ -612,7 +652,7 @@ class LookIn(BaseModel):
 async def _screens(ctx: ClientContext) -> list[ScreenOut]:
     async with ctx.db.connect() as conn:
         doc, _ = await drafts.read(conn)
-        found = await listed(conn, ctx.client.slug, doc)
+        found = await listed(conn, ctx.client, doc)
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
     return [
         ScreenOut(
@@ -650,7 +690,7 @@ async def look(
     name = await owner_name(request, owner.owner_id)
     async with ctx.db.begin() as conn:
         doc, sha = await drafts.read(conn)
-        found = await listed(conn, ctx.client.slug, doc)
+        found = await listed(conn, ctx.client, doc)
         mine = next((x for x in found if x.look.key == (body.screen, body.digest)), None)
         if mine is None:
             raise Conflict(AGAIN)

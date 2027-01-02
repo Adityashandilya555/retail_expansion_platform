@@ -47,9 +47,10 @@ def asyncpg_args(url: URL) -> tuple[URL, dict[str, Any]]:
 
 
 def engine(url: URL | str, **options: Any) -> AsyncEngine:
-    """`create_async_engine`, verified. Every engine of the API is made here."""
+    """`create_async_engine`, verified, whose errors don't quote what was being saved (issue 703).
+    Every engine of the API, the worker and Alembic is made here."""
     plain, args = asyncpg_args(make_url(url))
-    return create_async_engine(plain, connect_args=args, **options)
+    return create_async_engine(plain, connect_args=args, hide_parameters=True, **options)
 
 
 def libpq_url(url: URL) -> URL:

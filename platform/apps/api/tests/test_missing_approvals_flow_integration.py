@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import migration, missing_approvals, tasks
+from zm_api import migration, missing_approvals, overwrite_reviews, tasks
 from zm_api.errors import ApiError
 
 from .conftest import eventually, with_flow_pages
@@ -341,6 +341,50 @@ def test_an_approval_with_its_own_form_takes_its_answers(launch: Site) -> None:
         " where c.code = %s and v.field = 'opinion'"
     )
     assert vault_sql("pilot", sql, code) == [("Fine",)]
+
+
+def test_replacing_anothers_answer_there_says_why_and_is_looked_at(launch: Site) -> None:
+    """Issue 644: a late approval is asked as a step is, and the reason it gives is taken."""
+    s = launch
+    s.publish()
+    code = started(s)
+    do(s, "lena", "check", code, values={"clean": True})
+    doc = approved(flow_doc(), {**NEEDED, "form": "hunt"})
+    stage(doc, "fitout")["run_if"] = {"field": "rent", "op": "gt", "value": 1}
+    release(s, doc)
+    post(s, "ask", ids=[id_of(code)])
+    task = mine(s, "lara", code)["?"]
+    seen = s.http.get(f"/app/tasks/{task}", headers=s.as_user("lara")).json()["seen"]
+    time.sleep(overwrite_reviews.SKEW.total_seconds() + 0.5)
+    vault_sql(  # Lena's answer comes in while Lara has it open, as from a step beside it
+        "pilot",
+        "with s as (insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        " release_version, values, submitted_by, idempotency_key, status) select id, 'beside', %s,"
+        " 'beside', release_version, '{\"rent\": 6}', %s, %s, 'committed' from app.cases"
+        " where code = %s returning id, case_id, release_version)"
+        " insert into app.case_values (case_id, field, value, release_version, submission_id)"
+        " select case_id, 'rent', '6', release_version, id from s",
+        uuid.uuid4().hex, s.users["lena"], uuid.uuid4().hex, code,
+    )  # fmt: skip
+    body: dict[str, Any] = {"outcome": "approve", "values": {"rent": 7}}
+    refused = submit(s, "lara", task, seen=seen, **body)
+    assert refused.status_code == 409, refused.text
+    [changed] = refused.json()["changed"]
+    assert changed["needs_reason"] is True
+    seen["rent"] = changed["seen"]
+    assert submit(s, "lara", task, seen=seen, **body).status_code == 409  # seen, without a word
+    done = submit(s, "lara", task, seen=seen, replace_reason="The deed says so", **body)
+    assert done.status_code == 200, done.text
+    found = s.http.get("/app/admin/attention", headers=s.as_user("boss")).json()
+    [review] = [i["overwrite"] for i in found if i["kind"] == "replaced"]
+    assert (review["had"], review["value"], review["changed"]) == (6, 7, False)
+    assert (review["had_by_name"], review["by_name"]) == ("lena", "lara")
+    assert review["reason"] == "The deed says so"
+    told = vault_sql(
+        "pilot", "select payload ->> 'user' from app.events e join app.cases c on c.id = e.case_id"
+        " where e.kind = 'answer_replaced' and c.code = %s", code,
+    )  # fmt: skip
+    assert told == [(str(s.users["lena"]),)]
 
 
 def test_a_detail_missing_too_is_named_and_comes_first(launch: Site) -> None:

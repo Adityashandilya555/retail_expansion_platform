@@ -87,6 +87,7 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     # names takes it like its own people (issue 501)
     if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
+    name = await _name(ctx, user_id)  # before it is theirs: nothing may fail after that (#749)
     async with reassign.moving(ctx, view.case.id) as conn:
         try:
             await reassign.take(ctx, view, user_id)
@@ -104,7 +105,7 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
                 to_user=user_id,
                 kind="claim",
             )
-    return Held(task_id, str(user_id), await _name(ctx, user_id))
+    return Held(task_id, str(user_id), name)
 
 
 async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
@@ -162,10 +163,13 @@ class Pending:
     kind: str
     fields: list[str] | None = None
     """The fields the colleague was asked for (issue 554); None: any."""
+    answer_key: str | None = None
+    """The Idempotency-Key of the answer they sent, which the engine may have taken or not."""
 
 
 _PENDING = (
-    "select id, case_id, task_def_key, owner, delegate, kind, fields from app.task_delegations"
+    "select id, case_id, task_def_key, owner, delegate, kind, fields, answer_key"
+    " from app.task_delegations"
     " where operaton_task_id = :t and resolved_at is null order by id desc limit 1"
 )
 
@@ -269,7 +273,7 @@ async def delegate(
                 raise _cannot("Not a field they can fill on this form", f"/fields/{i}")
     async with ctx.db.connect() as conn:
         waiting = await pending(conn, task_id)
-        names = await tasks.names_of(conn, [waiting.delegate] if waiting else [])
+        names = await tasks.names_of(conn, [waiting.delegate if waiting else to])
         if waiting is None:
             colleague = await _active(conn, to)
     if waiting is not None:
@@ -296,7 +300,7 @@ async def delegate(
             except Exception:
                 _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
             raise
-    return Delegated(task_id, str(to), (await _name(ctx, to)))
+    return Delegated(task_id, str(to), names.get(str(to), tasks.UNKNOWN_PERSON))
 
 
 async def colleagues(ctx: ClientContext, user_id: UUID, task_id: str) -> list[tasks.Candidate]:
@@ -381,28 +385,40 @@ async def submit_as_delegate(
     task_id: str,
     values: Mapping[str, Any],
     *,
-    outcome: str | None = None,
     comment: str | None = None,
-    reason: str | None = None,
     seen: Mapping[str, int] | None = None,
+    key: str | None = None,
+    draft_version: int | None = None,
 ) -> Resolved | None:
     """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
-    submit applies). A cover's is validated as any submit, and then is one. A colleague's may be
+    submit applies), and for a cover, whose submit is a normal one. A colleague's may be
     part of the form (issue 554): what they filled is checked beside the answers saved so far,
     what is still empty isn't, and a field they weren't asked for is left as it was. It is stored
     with the delegation and in the draft, and the task goes back to its owner (`resolve`); nothing
-    reaches `case_values` or the engine's variables."""
+    reaches `case_values` or the engine's variables. `key`: the request's Idempotency-Key, which
+    tells an answer sent again because the first reply was lost. `draft_version`: of the saved
+    answers on their page, 409 when they saved newer ones on another."""
     async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
+        if await _answered(conn, task_id, user_id, key):  # before a later question to them
+            return Resolved(task_id)
         waiting = await pending(conn, task_id)
-    if waiting is None or waiting.delegate != user_id:
-        return None
-    view = await tasks.open_task(ctx, user_id, task_id)
-    if view.task.get("assignee") != str(user_id):
-        return None
-    if waiting.kind == "away":  # a cover does the step itself: the normal submit completes it
-        await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
-        async with ctx.db.begin() as conn:
-            await _resolved(conn, waiting.id)
+        if waiting is None or waiting.delegate != user_id:
+            return None
+    if waiting.answer_key == key and await _took_back(ctx, waiting, task_id, key):
+        return Resolved(task_id)
+    try:
+        view = await tasks.open_task(ctx, user_id, task_id)
+        theirs_still = view.task.get("assignee") == str(user_id)
+    except ApiError:
+        if waiting.kind == "away":
+            return None  # the normal submit knows a repeat of its own, and refuses as this would
+        # sent twice at once: the first may have given it back since this one looked
+        if await _took_back(ctx, waiting, task_id, key):
+            return Resolved(task_id)
+        raise
+    if not theirs_still:
+        return Resolved(task_id) if await _took_back(ctx, waiting, task_id, key) else None
+    if waiting.kind == "away":  # a cover does the step itself: the normal submit, then `covered`
         return None
     came = await returned.for_view(ctx, user_id, view)  # issue 474: what the form opened with
     async with ctx.db.connect() as conn:
@@ -429,13 +445,17 @@ async def submit_as_delegate(
     if comment is not None:
         merged[said] = comment
     answer = {k: merged[k] for k in filled if k in merged}  # not one a rule hides now
-    save = text("update app.task_delegations set values = :v where id = :id").bindparams(
-        bindparam("v", type_=JSONB)
-    )
+    save = text(
+        "update app.task_delegations set values = :v, answer_key = :key where id = :id"
+    ).bindparams(bindparam("v", type_=JSONB))
     # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
     async with reassign.moving(ctx, waiting.case_id) as held:
         db = handovers.on(ctx, held).db
-        if not await _open(db, task_id, waiting.id):
+        async with db.connect() as conn:  # sent twice at once: the other had the lock first
+            if await _answered(conn, task_id, user_id, key):
+                return Resolved(task_id)
+            now = await pending(conn, task_id)
+        if now is None or now.id != waiting.id:
             raise handovers.HandedOn(handovers.CHANGED)
         await handovers.refuse_if_moved(ctx, view.task)  # a deadline doesn't wait for the lock
         try:
@@ -443,27 +463,81 @@ async def submit_as_delegate(
                 # the storage cleanup can't take their files meanwhile
                 await tasks._hold(conn, tasks._document_keys(view.form, answer))
                 # issue 478: in the draft it outlives the question, and that says what is theirs
+                # sent again after the engine didn't take it: the newer answers are its own
+                if draft_version is not None and (key is None or now.answer_key != key):
+                    await step_drafts.refuse_if_changed(conn, task_id, draft_version)
                 theirs = await step_drafts.add_answer(conn, view, user_id, answer, seen)
                 theirs = {
                     k: v for k, v in theirs.items() if k in answer
                 }  # not one nobody asked for
-                await conn.execute(save, {"v": theirs, "id": waiting.id})
+                await conn.execute(save, {"v": theirs, "key": key, "id": waiting.id})
         except tasks.FileTaken:
             raise Conflict(tasks.FILE_GONE) from None
         await ctx.operaton.resolve(task_id)
-        async with db.begin() as conn:
-            await _resolved(conn, waiting.id)
-            await notifications.emit(  # issue 500: whoever asked hears that the answer is in
-                conn,
-                "help_answered",
-                waiting.case_id,
-                f"help_answered:{waiting.id}",
-                task_id=task_id,
-                task_key=waiting.task_def_key,
-                actor=user_id,
-                payload={"user": str(waiting.owner)},
-            )
+        await _went_back(db, waiting, task_id)
     return Resolved(task_id)
+
+
+async def covered(ctx: ClientContext, user_id: UUID, task_id: str) -> None:
+    """The cover submitted the step, which ends their turn. Not before: a submit that is refused
+    leaves it to go back to who was away (`sweep_away`, which also ends one this didn't reach)."""
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "update app.task_delegations set resolved_at = now() where operaton_task_id = :t"
+                " and delegate = :me and kind = 'away' and resolved_at is null"
+            ),
+            {"t": task_id, "me": user_id},
+        )
+
+
+async def _took_back(ctx: ClientContext, asked: Pending, task_id: str, key: str | None) -> bool:
+    """Whether the engine gave the step back to its owner with the answer to `asked` sent with
+    `key`, though its reply was lost: then the rest is done here."""
+    if key is None:
+        return False
+    async with reassign.moving(ctx, asked.case_id) as held:
+        db = handovers.on(ctx, held).db
+        async with db.connect() as conn:
+            now = await pending(conn, task_id)
+            if now is None or now.id != asked.id:  # the first was still at it, or the step moved on
+                return await _answered(conn, task_id, asked.delegate, key)
+        if now.answer_key != key:
+            return False
+        # a deadline takes it from its holder too, and leaves this as it was for the worker to see
+        if (await ctx.operaton.get_task(task_id)).get("delegationState") != "RESOLVED":
+            return False
+        await _went_back(db, asked, task_id)
+    return True
+
+
+async def _went_back(db: Any, asked: Pending, task_id: str) -> None:
+    async with db.begin() as conn:
+        await _resolved(conn, asked.id)
+        await notifications.emit(  # issue 500: whoever asked hears that the answer is in
+            conn,
+            "help_answered",
+            asked.case_id,
+            f"help_answered:{asked.id}",
+            task_id=task_id,
+            task_key=asked.task_def_key,
+            actor=asked.delegate,
+            payload={"user": str(asked.owner)},
+        )
+
+
+async def _answered(conn: AsyncConnection, task_id: str, user_id: UUID, key: str | None) -> bool:
+    """Whether the user's answer sent with `key` went back to the step's owner."""
+    if key is None:
+        return False
+    found = await conn.execute(
+        text(
+            "select 1 from app.task_delegations where operaton_task_id = :t"
+            " and delegate = :me and answer_key = :key and resolved_at is not null"
+        ),
+        {"t": task_id, "me": user_id, "key": key},
+    )
+    return found.first() is not None
 
 
 async def _open(db: Any, task_id: str, delegation_id: int) -> bool:

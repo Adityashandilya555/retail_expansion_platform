@@ -842,6 +842,20 @@ def test_a_mention_opens_the_case_at_its_comment() -> None:
     assert f"https://app.x.test/app/cases/{code}?comment=42" in json.loads(sent[0].content)["text"]
 
 
+def test_whoevers_answer_was_replaced_is_told_by_whom_and_where() -> None:
+    """Issue 644: in the bell and by mail, and without either answer."""
+    db = Db()
+    seed(db, "answer_replaced", actor=BEN, payload={"user": CFO, "field": "Area"})
+    cycle(db, Engine())
+    code = db.cases[0]["code"]
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (CFO, "email"),
+        (CFO, "in_app"),
+    ]
+    assert {n["title"] for n in db.notifications} == {f"Ben replaced your answer to Area ({code})"}
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{code}"}
+
+
 def test_a_submission_that_failed_later_tells_its_sender_and_opens_the_step() -> None:
     """Issue 739: whatever the flow's rules, in the bell and by mail."""
     db = Db()

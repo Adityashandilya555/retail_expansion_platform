@@ -10,7 +10,8 @@ import { useNavigate } from "react-router";
 import { api, must } from "./session";
 
 export type ScreenOut = components["schemas"]["ScreenOut"];
-export const isLeft = (s: ScreenOut) => s.state === "not yet" || s.state === "changed since";
+/** Nobody looked at it as it is now: Publish waits for it or, where only a rehearsal had it, Release to client does. */
+export const isLeft = (s: ScreenOut) => s.state === "not yet" || s.state === "changed since" || s.state === "rehearsed";
 
 /** The draft's screens, asked again every few seconds: the draft goes on being edited beside the preview or an open dialog. */
 export function useScreens(clientId: string) {
@@ -36,11 +37,12 @@ export function rolesOf(s: ScreenOut): string {
 export type At = { screen: string | null; as: string | null; draft: string | null };
 
 const SHOWN = 5;
-/** The screens nobody has looked at as they are now, each a link into the live preview (Publish and Build checks). */
-export function ScreensLeft({ clientId }: { clientId: string }) {
+/** The screens nobody has looked at as they are now, each a link into the live preview (Publish and Build checks);
+ * `rehearsed`: those Release to client waits for. */
+export function ScreensLeft({ clientId, rehearsed = false }: { clientId: string; rehearsed?: boolean }) {
   const screens = useScreens(clientId);
   const [all, setAll] = useState(false);
-  const left = (screens.data ?? []).filter(isLeft);
+  const left = (screens.data ?? []).filter((s) => isLeft(s) && (s.state === "rehearsed") === rehearsed);
   return (
     <Stack gap={4} align="flex-start">
       <List size="sm" aria-label="Screens nobody looked at">
@@ -65,6 +67,7 @@ export function ScreensLeft({ clientId }: { clientId: string }) {
 function stateOf(s: ScreenOut): string {
   if (s.state === "looked at") return `Looked at by ${s.by ?? "an owner"}${s.at ? `, ${timeText(s.at)}` : ""}`;
   if (s.state === "as published") return "As the live release has it";
+  if (s.state === "rehearsed") return "Nobody has looked at it yet: only the rehearsal had it";
   return s.state === "changed since" ? "Changed since somebody looked at it" : "Nobody has looked at it yet";
 }
 

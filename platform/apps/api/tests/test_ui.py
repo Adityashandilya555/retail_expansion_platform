@@ -63,7 +63,8 @@ def test_a_legal_user_gets_the_legal_page_and_everyones_pages() -> None:
     assert pages == ["home", "sites", "legal", "site"]  # `site` (case layout) has no nav item
     legal = next(p for p in out.pages if p.key == "legal")
     assert legal.layout == "standard"
-    assert [b.block for b in legal.regions["main"]] == ["task_inbox", "case_table"]
+    assert [b.block for b in legal.regions["main"]] == ["task_inbox"]
+    assert [b.block for b in legal.regions["below"]] == ["case_table"]  # issue 731
 
 
 def test_a_bd_only_user_never_receives_the_legal_nav_item_or_page() -> None:
@@ -163,7 +164,7 @@ def test_a_flow_without_a_plural_or_icon_gets_label_s_and_the_generic_icon() -> 
 def test_a_new_release_changes_the_page_with_no_frontend_change() -> None:
     wf = matrix_retail()
     legal = next(p for p in wf["apps"]["pages"] if p["key"] == "legal")
-    legal["regions"]["main"].reverse()
+    legal["regions"]["main"][:0] = legal["regions"].pop("below")
     out = ui.visible_ui("Matrix Retail", release(version=2, workflow=wf), {"legal": 1})
     page = next(p for p in out.pages if p.key == "legal")
     assert [b.block for b in page.regions["main"]] == ["case_table", "task_inbox"]

@@ -125,10 +125,12 @@ const sunk = (part: number) => {
   return (SUNK[i] ?? 0) + ((SUNK[i + 1] ?? 42) - (SUNK[i] ?? 0)) * (at - i);
 };
 
-/** Days running out: sand as far through as the days are through their target, then the glass turns over. */
+/** Days running out: sand as far through as the days are through their target, then the glass turns over. Days without
+ * a target have no such share: nothing is drawn, as one glass for 3 days and 101 says nothing (issue 731). */
 export function Hourglass({ data }: DrawingProps) {
   const id = useId();
-  const spent = data.of ? share(data) : 0.55;
+  if (!data.of) return null;
+  const spent = share(data);
   const p = `${r1(-spent * TURN * 0.8)}s`;
   return (
     <svg viewBox="0 0 160 116">

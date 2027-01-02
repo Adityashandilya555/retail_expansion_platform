@@ -192,6 +192,13 @@ def _policy_entries(flow: Doc) -> list[Doc]:
     return [p for by in rules for p in _performers(by)]
 
 
+def _extend_rungs(flow: Doc) -> list[Doc]:
+    """Everyone a flow's `extend_by` names, its exceptions' included (issue 720)."""
+    policy = flow.get("extend_by") or {}
+    rules = [policy, *(policy.get("exceptions") or [])]
+    return _performers([r.get("who") for x in rules for r in x.get("rungs") or []])
+
+
 def _rename_policy(flow: Doc, m: "_Maps") -> None:
     """The fields, stages and tasks a flow's `reassign` policy names, and the fields and forms its
     `correct_by` does, as the draft has them."""
@@ -203,7 +210,9 @@ def _rename_policy(flow: Doc, m: "_Maps") -> None:
     for p in _policy_entries(flow):
         if p.get("when") is not None:
             p["when"] = _sub(p["when"], m.fields)
-    for x in (flow.get("reassign") or {}).get("exceptions") or []:
+    for x in [
+        x for k in ("reassign", "extend_by") for x in (flow.get(k) or {}).get("exceptions", [])
+    ]:
         for key, names in (("stage", m.stages), ("step", m.tasks)):
             if x.get(key) is not None:
                 x[key] = names.get(x[key], x[key])
@@ -362,6 +371,8 @@ class _Needs:
         for p in _policy_entries(flow):  # issue 501: with the fields its condition reads
             self.performer(p)
             self.rule(p.get("when"))
+        for p in _extend_rungs(flow):
+            self.performer(p)
         for w in flow.get("watch", []):
             self.watch(w)
 

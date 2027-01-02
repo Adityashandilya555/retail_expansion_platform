@@ -359,10 +359,8 @@ def _opened_at(view: View, step: str) -> preview_mock.MockCase | None:
         flow = _flows(view)[case.flow]
         task = next(t for t in case.open if t.step["id"] == step)
         does = task.step.get("performer") or task.step["approver"]
-        home = [(s.department, s.level) for s in view.who.seats]
-        started = does.get("initiator") and set(home) & set(
-            preview_mock._starter_groups(view.workflow, flow)
-        )
+        starters = tasks.starter_groups(view.workflow, flow)
+        started = does.get("initiator") and starters & view.person.groups
         if started:
             case.initiator = view.me
         # named by a field or by who is whose manager: it can be them
@@ -833,7 +831,17 @@ async def preview_token(
 
 
 @routes.get("/clients/{client_id}/preview/personas")
-async def preview_personas(client_id: UUID, ctx: OwnedClient) -> list[auth.PreviewPersonaOut]:
+async def preview_personas(
+    client_id: UUID, ctx: OwnedClient, screen: str | None = None
+) -> list[auth.PreviewPersonaOut]:
     """Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);
-    422 when the draft can't be published yet."""
-    return personas((await draft_release(ctx)).workflow)
+    422 when the draft can't be published yet. With a `screen` (issue 740), the one who sees it
+    comes first: a link made while the draft couldn't be drawn names nobody."""
+    doc = (await draft_release(ctx)).workflow
+    found = personas(doc)
+    if screen is None:
+        return found
+    from zm_api import screens  # it draws previews
+
+    first = screens.persona_for(doc, screens.find(doc, screen))
+    return sorted(found, key=lambda p: p.key != first)

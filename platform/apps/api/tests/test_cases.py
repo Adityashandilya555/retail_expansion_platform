@@ -3,6 +3,7 @@ timeline (#94), status, title, masking, task names, the routes' guards and the t
 history calls. The full flow runs in test_cases_integration.py (`-m integration`)."""
 
 import asyncio
+import contextlib
 import copy
 import json
 import uuid
@@ -32,6 +33,11 @@ def matrix_retail() -> dict[str, Any]:
 
 
 STAGES = matrix_retail()["flows"][0]["stages"]
+
+
+def db(conn: Any) -> Any:
+    """A database whose every connection is `conn`."""
+    return SimpleNamespace(connect=lambda: contextlib.nullcontext(conn))
 
 
 def states(found: list[cases.Stage]) -> dict[str, str]:
@@ -213,6 +219,20 @@ def test_a_closing_case_reads_as_closed_while_its_cleanup_runs() -> None:
     found = states(cases.stage_states(STAGES, variables))
     assert found["bd_qualification"] == "done" and found["closure"] == "closed"
     assert cases.case_status(variables) == "closing"
+
+
+@pytest.mark.parametrize("how", ["closed", "closing", "rejected", "rejecting"])
+def test_the_stage_that_ended_the_case_says_so(how: str) -> None:
+    """Issue 731: a stage cut short beside it is closed too, so the state alone doesn't tell."""
+    variables = {"case_status": f"{how}:legal", "m_bd_qualification": "done", "m_legal": "done"}
+    ended = [s.key for s in cases.stage_states(STAGES, variables) if s.ended_case]
+    assert ended == ["legal"]
+
+
+@pytest.mark.parametrize("status", ["open", "withdrawn", "closed", "closing", "completed"])
+def test_no_stage_ended_a_case_that_runs_or_that_a_person_ended(status: str) -> None:
+    variables = {"case_status": status, "m_bd_qualification": "done", "m_legal": "in progress"}
+    assert not [s for s in cases.stage_states(STAGES, variables) if s.ended_case]
 
 
 def test_a_skipped_and_a_rejected_stage_from_variables() -> None:
@@ -407,6 +427,19 @@ def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
     assert [(e.kind, e.stage) for e in found if e.kind == "stage_closed"] == [
         ("stage_closed", "finance")
     ]
+
+
+@pytest.mark.parametrize("how", ["closed", "withdrawn"])
+def test_a_stage_a_move_took_back_is_not_where_the_case_stopped(how: str) -> None:
+    """Issue 731: moved from Legal back to BD, then ended by a person: Legal wasn't running."""
+    t = "2026-10-26T10:00:00.000+0000"
+    runs = [
+        {**call("legal", t, t, canceled=True), "id": "a1"},
+        {**call("bd_loi", t, t, canceled=True), "id": "a2"},
+    ]
+    found = cases.stage_states(STAGES, {"case_status": how}, runs, repaired={"a1": "queued"})
+    assert {s.state for s in found} == {"closed"}
+    assert [s.key for s in found if s.started_at] == ["bd_loi"]
 
 
 def test_case_status() -> None:
@@ -793,9 +826,9 @@ def test_department_list_makes_one_history_call_per_501_cases(
 
     def reach(limit: int | None, every: int = 1) -> tuple[set[str], Engine]:
         engine = Engine(every)
-        ctx = SimpleNamespace(operaton=engine)
+        ctx = SimpleNamespace(operaton=engine, db=db(Conn()))
         found = asyncio.run(
-            cases._reached(ctx, Conn(), frozenset({"legal"}), None, limit)  # type: ignore[arg-type]
+            cases._reached(ctx, frozenset({"legal"}), None, limit)  # type: ignore[arg-type]
         )
         return found, engine
 
@@ -921,8 +954,7 @@ def _prefilter(monkeypatch: pytest.MonkeyPatch, imports_table: bool) -> tuple[li
     monkeypatch.setattr(tasks, "_items", items)
     asyncio.run(
         cases._reached(
-            SimpleNamespace(operaton=Engine()),  # type: ignore[arg-type]
-            Conn(),  # type: ignore[arg-type]
+            SimpleNamespace(operaton=Engine(), db=db(Conn())),  # type: ignore[arg-type]
             frozenset({"legal"}),
             None,
             None,
@@ -1204,7 +1236,7 @@ def test_department_reach_counts_a_stage_inside_a_running_subflow(
     engine.rows = [_call("call_kyc_step", calledProcessInstanceId="k1")]
     monkeypatch.setattr(tasks, "_workflows", workflows)
     monkeypatch.setattr(cases, "history_variables", variables)
-    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    ctx: Any = SimpleNamespace(operaton=engine, db=db(Conn()))
     case = tasks.Case(
         id=uuid.uuid4(),
         code="MX-1",
@@ -1213,7 +1245,7 @@ def test_department_reach_counts_a_stage_inside_a_running_subflow(
         process_instance_id="p1",
         created_at=None,  # type: ignore[arg-type]
     )
-    reach = lambda d: asyncio.run(cases._reach_of(ctx, Conn(), frozenset(d), [case]))  # type: ignore[arg-type]  # noqa: E731
+    reach = lambda d: asyncio.run(cases._reach_of(ctx, frozenset(d), [case]))  # noqa: E731
     assert reach({"legal"}) == {"MX-1"}
     assert reach({"bd"}) == set()  # bd has no stage inside it
 

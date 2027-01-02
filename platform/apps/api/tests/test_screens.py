@@ -1,5 +1,6 @@
 """Issue 740: the screens of a draft, and the role each is opened as."""
 
+import asyncio
 import copy
 import json
 from dataclasses import replace
@@ -13,6 +14,7 @@ from zm_api import preview, screens
 from zm_api.context import Preview, parse_persona
 from zm_api.errors import NotFound
 from zm_api.templates import load_templates
+from zm_schema.coverage import RULES
 
 from .test_publish_unit import matrix_retail
 
@@ -83,6 +85,33 @@ def test_a_step_link_adds_a_case_only_for_who_meets_the_step() -> None:
     assert first("legal:2", "legal_dd_checklist")[0] == plain + 1  # their team's
     assert first("design:1", "legal_dd_checklist")[0] == plain
     assert first("legal:1", "no_such_step")[0] == plain
+
+
+def test_a_step_of_the_starter_opens_as_who_may_start_its_own_flow() -> None:
+    """Greptile on issue 740's PR: "Initiator only" is the first flow's starter."""
+    doc = matrix_retail()
+    second = copy.deepcopy(doc["flows"][0])
+    second |= {"key": "upkeep", "name": "Upkeep", "case_label": "Visit"}
+    second["case_code"] = {"pattern": "UP-{seq:4}"}
+    second["start"]["performers"] = [{"department": "design", "level": 1}]
+    stage = second["stages"][0]
+    stage |= {"key": "visit", "after": []}
+    step = copy.deepcopy(next(t for s in second["stages"] for t in s["tasks"] if t.get("form")))
+    stage["tasks"] = [{**step, "id": "visit_notes", "performer": {"initiator": True}}]
+    for key in ("approval", "outcomes", "route", "show", "skip_if"):
+        stage["tasks"][0].pop(key, None)
+    second["stages"] = [stage]
+    for key in ("statuses", "watches", "broadcasts", "start_rules", "cleanup"):
+        second.pop(key, None)
+    doc["flows"].append(second)
+    release = preview.build("t", doc)
+    screen = screens.find(release.workflow, "step:visit_notes")
+    assert (role := screens.persona_for(release.workflow, screen)) == "design:1"
+    who = replace(persona_of(release.workflow, role), step="visit_notes")
+    view = preview.view_of("t", release, who)
+    assert "visit_notes" in {
+        t.id.partition("~")[0] for t in preview.list_tasks(view, "mine", None, None)
+    }
 
 
 def test_who_sees_a_screen() -> None:
@@ -156,8 +185,11 @@ def test_a_new_field_asks_again_only_for_the_screens_that_show_it() -> None:
         (lambda d: d["apps"]["nav"][1].update(label="All sites"), {"page:sites"}),
         (
             lambda d: d["fields"]["dd_oc_cc"].update(label="OC"),
-            {"step:legal_dd_checklist", "case:store_launch"},
+            {"step:legal_dd_checklist", "step:legal_dd_verdict", "case:store_launch"},
         ),
+        # the look of every screen, for its first page to show
+        (lambda d: d["apps"].update(theme="warm"), {"page:home"}),
+        (lambda d: d["apps"].update(accent="teal"), {"page:home"}),
         # nothing a person sees on a screen
         (lambda d: d["flows"][0]["stages"][0]["tasks"][1].update(sla={"due": "P9D"}), set()),
         (lambda d: d["org"].setdefault("roles", []).append({"key": "cfo", "name": "CFO"}), set()),
@@ -186,9 +218,9 @@ def test_a_site_page_is_asked_again_for_what_its_steps_filled_in_only_where_it_s
         doc["fields"]["dd_oc_cc"]["label"] = "OC"
         return {x.screen.key for x in looked(doc) if x.key not in before}
 
-    both = {"step:legal_dd_checklist", "case:store_launch"}
-    assert shows(None) == shows(["_steps"]) == both
-    assert shows(["_other"]) == {"step:legal_dd_checklist"}
+    steps = {"step:legal_dd_checklist", "step:legal_dd_verdict"}  # filled in, then decided on
+    assert shows(None) == shows(["_steps"]) == steps | {"case:store_launch"}
+    assert shows(["_other"]) == steps
 
 
 @pytest.mark.parametrize(
@@ -224,7 +256,7 @@ def test_a_flow_without_a_site_page_is_looked_at_as_the_built_in_one() -> None:
     before = {x.key for x in looked(doc)}
     doc["fields"]["dd_oc_cc"]["label"] = "OC"
     again = {x.screen.key for x in looked(doc) if x.key not in before}
-    assert again == {"step:legal_dd_checklist", "case:store_launch"}
+    assert again == {"step:legal_dd_checklist", "step:legal_dd_verdict", "case:store_launch"}
 
 
 def test_a_page_is_looked_at_once_for_each_group_that_sees_the_same() -> None:
@@ -315,6 +347,64 @@ def test_an_approvers_form_and_a_broadcasts_are_screens_that_open() -> None:
     assert {x.screen.key for x in looked(changed) if x.key not in before} == {theirs.screen.key}
 
 
+def test_a_step_to_decide_on_is_a_screen_when_it_shows_something() -> None:
+    found = {s.key: s.name for s in screens.screens(matrix_retail())}
+    assert found["step:legal_dd_verdict"].endswith(" step")  # buttons, and the answers it is about
+    assert "step:bd_review_draft" not in found  # buttons alone
+
+
+def test_everyone_a_field_may_pick_is_asked_for_what_they_see() -> None:
+    """Greptile on issue 740's PR: a senior's own section on a step assigned from a field."""
+    doc = matrix_retail()
+    design = next(d for d in doc["org"]["departments"] if d["key"] == "design")
+    if len(design["levels"]) < 2:
+        design["levels"].append({"n": 2, "name": "Design head"})
+    form = next(
+        t["form"]
+        for s in doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if t["id"] == "design_recce"
+    )
+    doc["fields"]["risk"] = {"type": "text", "label": "Risk"}
+    own = {
+        "key": "risk",
+        "title": "Risk",
+        "rows": [[{"field": "risk"}]],
+        "visible_to": ["design:2"],
+    }
+    doc["forms"][form]["sections"].append(own)
+    found = {x.members: x for x in looked(doc) if x.screen.key == "step:design_recce"}
+    assert ("design:2",) in found and any("design:1" in m for m in found)
+
+
+def test_what_only_a_rehearsal_published_is_left_for_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc = matrix_retail()
+
+    class Conn:
+        async def execute(self, *_: Any) -> list[Any]:
+            return []
+
+    async def none(_conn: Any) -> list[Any]:
+        return []
+
+    async def live(_conn: Any) -> Any:
+        return SimpleNamespace(workflow=doc)
+
+    monkeypatch.setattr(screens.releases, "published_fields", none)
+    monkeypatch.setattr(screens.releases, "active_release", live)
+
+    def rules(stage: str) -> set[str]:
+        client = SimpleNamespace(slug="t", stage=stage)
+        at = SimpleNamespace(ctx=SimpleNamespace(client=client), doc=doc)
+        return {g.rule for g in asyncio.run(screens.gaps(Conn(), at))}  # type: ignore[arg-type]
+
+    assert rules("rehearsal") == {"screens_rehearsed"}
+    assert rules("live") == set()
+    assert RULES["screens_rehearsed"].stop == "release"
+
+
 def test_a_senior_who_sees_another_version_of_a_form_is_asked_for() -> None:
     doc = matrix_retail()
     flow = doc["flows"][0]
@@ -353,6 +443,6 @@ def test_the_assistant_gets_one_departments_screens_at_a_time() -> None:
     assert found["ask"][0]["link"].startswith(
         "https://console.example/clients/the-client/preview?open=page%3Abd&as=bd%3A1"
     )
-    assert not any("Legal" in x["name"] for x in found["ask"])
+    assert not any("as=legal" in x["link"] for x in found["ask"])
     done = [screens.Seen(x.look, "looked at", "d") for x in seen]
     assert screens.to_ask(doc, done, "the-client", None) is None  # the last one, passed just now

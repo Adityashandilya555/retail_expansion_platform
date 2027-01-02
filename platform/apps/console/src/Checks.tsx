@@ -20,6 +20,7 @@ const REHEARSE = 8;
 export const ENGINE = "sandbox_engine";
 /** Its problems are links: a person passes each screen in the live preview (issue 740). */
 const SCREENS = "screens_seen";
+const REHEARSED = "screens_rehearsed"; // the same, for Release to client
 
 /** A section of the client page: its tab, and its element's id there. */
 export type Place = { tab: "overview" | "configure" | "rehearsal"; id?: string };
@@ -131,7 +132,7 @@ function Stopped({ clientId, step, check, go }: { clientId: string; step: Step; 
           </Button>
         )}
       </Group>
-      {check.rule === SCREENS ? <ScreensLeft clientId={clientId} /> : <Problems check={check} />}
+      {check.rule === SCREENS || check.rule === REHEARSED ? <ScreensLeft clientId={clientId} rehearsed={check.rule === REHEARSED} /> : <Problems check={check} />}
       {go && <Fix rule={check.rule} go={go} />}
       {asking && (
         <>

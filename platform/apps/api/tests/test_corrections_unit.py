@@ -796,6 +796,7 @@ def case_page(
     ]
     answers = {
         "is_client_admin": [admin],
+        "from app.overwrite_reviews": [],  # issue 644; it reads the corrections too, so first
         "value_corrections": fixes,
         "case_repairs": [],
         "case_statuses": [],
@@ -853,6 +854,7 @@ def case_page(
         "from app.missing_details d": [],  # #424
         "from app.missing_approvals a": [],  # issue 844
         "from app.task_delegations d": [],  # issue 500
+        "from app.deadline_extensions x": [],  # issue 720
         "from app.submissions": [],
         "task_reassignments": [
             SimpleNamespace(

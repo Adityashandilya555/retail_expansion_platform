@@ -96,6 +96,18 @@ def scope_of(
     return max(found, key=lambda sc: WIDTH[sc])  # type: ignore[return-value]
 
 
+def by_level(
+    workflow: Mapping[str, Any] | None, levels: Mapping[str, int], department: str
+) -> bool:
+    """Whether somebody's level alone shows them a case with an open step of a stage of
+    `department`: an open step means the case has reached it. Nothing is read; False: what else
+    may show it to them (`cases.visible`) is still to be asked. `workflow`: the active release's."""
+    if scope_of(workflow, levels, False) == "all":
+        return True
+    found = level_scopes(workflow or {"org": {"departments": []}}, levels).get(department, "own")
+    return WIDTH[found] >= WIDTH["department"]
+
+
 _CONDITION: TypeAdapter[Condition] = TypeAdapter(Condition)
 
 
@@ -165,6 +177,26 @@ class Viewer:
 
     def admits(self, code: str) -> bool:
         return self.scope == "all" or code in self.seen
+
+
+async def holdings_of_all(
+    conn: AsyncConnection, people: Iterable[UUID]
+) -> dict[UUID, dict[str, frozenset[str]]]:
+    """`holdings` of each of these who hold any."""
+    rows = await conn.execute(
+        text(
+            "select u.id, h.role, h.region from app.users u join app.role_holders h"
+            " on h.user_id = u.id or h.user_id in"
+            " (select a.user_id from app.away a join app.users p on p.id = a.user_id"
+            " and p.status = 'active' where a.cover = u.id"
+            " and current_date between a.starts_on and a.ends_on) where u.id = any(:ids)"
+        ),
+        {"ids": sorted(set(people))},
+    )
+    found: dict[UUID, list[tuple[str, str | None]]] = {}
+    for r in rows:
+        found.setdefault(r.id, []).append((r.role, r.region))
+    return {u: holdings_of(held) for u, held in found.items()}
 
 
 async def holdings(conn: AsyncConnection, user_id: UUID) -> dict[str, frozenset[str]]:
