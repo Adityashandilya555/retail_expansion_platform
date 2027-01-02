@@ -46,7 +46,7 @@ from zm_schema import approvals as policy
 from zm_schema import forms as form_rules
 from zm_schema import migrate
 
-from .conftest import bearer, token
+from .conftest import bearer, lock_free, token
 
 START = {
     "site_name": "Indiranagar",
@@ -1883,6 +1883,7 @@ class InboxEngine:
         self.found = found
         self.queries: list[dict] = []
         self.follow_ups: list[tuple[str, Any]] = []
+        self.holder: str | None = None
 
     async def all_tasks(self, query: dict) -> list[dict]:
         self.queries.append(query)
@@ -1899,6 +1900,9 @@ class InboxEngine:
 
     async def process_instances(self, ids: list[str]) -> list[dict]:
         return [{"id": "p1", "businessKey": "C-1"}]
+
+    async def get_task(self, task_id: str) -> dict:
+        return {"assignee": self.holder}
 
     async def set_follow_up(self, task_id: str, at: Any) -> None:
         self.follow_ups.append((task_id, at))
@@ -1996,7 +2000,11 @@ def held_view(me: tasks.Person, assignee: str | None, holder_name: str | None = 
         form_key=None,
     )
     return SimpleNamespace(
-        item=item, task={"id": "t1", "assignee": assignee}, assignee_name=holder_name, me=me
+        item=item,
+        task={"id": "t1", "assignee": assignee},
+        assignee_name=holder_name,
+        me=me,
+        case=SimpleNamespace(id=None),
     )
 
 
@@ -2019,8 +2027,10 @@ def test_follow_up_only_by_the_assignee_and_moves_to_later(
         return views[task_id]
 
     monkeypatch.setattr(tasks, "open_task", open_task)
+    lock_free(monkeypatch)
     views["mine"] = held_view(me, str(me.id))
     views["free"] = held_view(me, None)
+    engine.holder = str(me.id)
     views["theirs"] = held_view(me, str(uuid.uuid4()), "Ravi")
 
     item = asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
@@ -2038,6 +2048,9 @@ def test_follow_up_only_by_the_assignee_and_moves_to_later(
     assert e.value.errors[0].path == "/at"
     with pytest.raises(NotFound):
         asyncio.run(tasks.set_follow_up(ctx, me.id, "elsewhere", later))
+    engine.holder = "ravi"  # since it was opened (issue 858)
+    with pytest.raises(errors.Conflict, match="changed hands just now"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
     assert len(engine.follow_ups) == 2  # none of the refusals reached Operaton
 
 
