@@ -32,7 +32,7 @@ import json
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
@@ -41,7 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import handovers, reassign, releases
+from zm_api import handovers, locks, reassign, releases
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import DRAFT, OwnedClient
 from zm_api.errors import NotFound, UnprocessableContent
@@ -593,12 +593,9 @@ async def finish(ctx: ClientContext) -> Counter[str]:
     A task gone since is done; an engine error leaves it, and the task's later plans, for the next
     run. Counts `tasks_moved` and `task_move_failed`."""
     counts: Counter[str] = Counter()
-    async with ctx.db.begin() as lock:  # held until this transaction ends, an error included
-        held = await lock.scalar(
-            text("select pg_try_advisory_xact_lock(hashtext(:k))"), {"k": FINISH_LOCK}
-        )
-        if held:
-            await _finish(ctx, counts)
+    with suppress(locks.InUse):  # each step moved is recorded on its own, on the lock's connection
+        async with locks.holding(ctx, locks.Lock(FINISH_LOCK)) as held:
+            await _finish(handovers.on(ctx, held), counts)
     return counts
 
 

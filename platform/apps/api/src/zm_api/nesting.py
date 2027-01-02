@@ -15,10 +15,6 @@ _log = logging.getLogger(__name__)
 
 ON_PURPOSE: dict[str, tuple[set[str] | None, str]] = {
     "agent/loop._claimed": (None, "one turn of a conversation at a time; what it says is kept"),
-    "org_moves.finish": (
-        {"org_moves._finish"},
-        "one finisher at a time; each step moved is recorded on its own",
-    ),
     "migration.start": (None, "one move at a time; the move before it is settled on its own"),
     "repair.repair": (
         {"repair._reopen"},
