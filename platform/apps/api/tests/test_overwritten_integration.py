@@ -136,6 +136,7 @@ def test_every_kind_of_step_has_its_name_and_a_fix_keeps_what_happened(
     ]  # fmt: skip
     stage["tasks"] = [loop, *stage["tasks"]]
     s.save()
+    s.look()  # issue 740
     s.call("POST", "/publish")
     case(("look", "seen", "a"), ("look", "seen", "b"), ("event:paid", "seen", "c"))
     names = [(f["first_name"], f["then_name"], f["times"]) for f in s.call("GET", "/overwritten")]
@@ -144,6 +145,7 @@ def test_every_kind_of_step_has_its_name_and_a_fix_keeps_what_happened(
     stage["tasks"] = stage["tasks"][1:]
     del s.doc["forms"]["look"]
     s.save()
+    s.look()  # issue 740
     s.call("POST", "/publish")
     assert {(f["first"], f["then"]) for f in s.call("GET", "/overwritten")} == {
         ("look", "look"), ("look", "event:paid"),
