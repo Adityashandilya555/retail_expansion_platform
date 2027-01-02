@@ -782,15 +782,20 @@ def test_a_job_that_fails_twice_is_the_drafts_fault_and_a_lost_race_isnt() -> No
     settle(lost, 3)
 
 
-def test_a_sandbox_that_doesnt_answer_stays_a_502() -> None:
+@pytest.mark.parametrize(
+    ("status", "said"), [(None, None), (503, None), (502, "Bad gateway"), (500, None)]
+)
+def test_a_sandbox_that_doesnt_answer_stays_a_502(status: int | None, said: str | None) -> None:
     workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
     fake = FakeEngine()
 
     async def complete(task_id, values):  # noqa: ANN001, ANN202
-        raise OperatonError("complete", None, None)
+        error = OperatonError("complete", status, None)
+        error.upstream_message = said
+        raise error
 
     fake.complete = complete  # type: ignore[method-assign]
-    with pytest.raises(OperatonError):
+    with pytest.raises(OperatonError):  # never a broken path, which nobody could pass
         run(sandbox.simulate(fake, "pilot", workflow, release(), "store_launch", one_step_script()))  # type: ignore[arg-type]
     assert fake.deleted == ["d-1"]
 

@@ -1090,8 +1090,10 @@ async def simulate(
             )
             ways = await _ways(engine, key, way_names)
         except OperatonError as e:
-            if e.upstream_message is None and e.upstream_status is None:
-                raise  # the sandbox itself didn't answer: a 502, not the draft's fault
+            away = e.upstream_status is None or e.upstream_status in (502, 503, 504)
+            if away or (e.upstream_message is None and (e.upstream_status or 0) >= 500):
+                raise  # the sandbox itself, or what is before it, didn't answer: a 502, and not
+                # the draft's fault. The engine says why when it fails
             where = f"step {n}" if n else "the start or the final reads"
             why = e.upstream_message or e.op
             said = f"The process engine failed at {where}: {why}"
