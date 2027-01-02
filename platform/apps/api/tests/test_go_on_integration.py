@@ -419,13 +419,17 @@ def test_a_reopened_case_has_the_step_once(world: World) -> None:
 
 def test_a_release_change_keeps_both_states(world: World) -> None:
     """Moved to a new release, a case that waits can still go on, and one that did goes on once.
-    Last in the file: its release stays."""
+    What the new release hides isn't named on a case of the old one either. Last in the file: its
+    release stays."""
+    stays, _ = late(world, fee=None)
     waits, _ = late(world)
     went, _ = late(world)
     assert press(world, went).status_code == 200
     opens(went, "b1", "costing")
     doc = workflow()
     doc["flows"][0]["stages"][1]["tasks"][1]["name"] = "B2 renamed"
+    (secret,) = doc["forms"]["fee_form"]["sections"]
+    secret["visible_to"] = ["budget"]
 
     async def go() -> list[str]:
         async with Stack() as stack:
@@ -445,6 +449,10 @@ def test_a_release_change_keeps_both_states(world: World) -> None:
         "pilot", "select release_version from app.cases where code in (%s, %s)", waits, went
     )
     assert versions == [(2,), (2,)]
+    refused = press(world, stays, step="fees")
+    assert refused.status_code == 409
+    assert "a detail you can't see (needed by B2)" in refused.json()["detail"]
+    assert "Fee" not in refused.json()["detail"]
     assert page(world, went)["go_on"] == []
     assert [g["step"] for g in page(world, waits)["go_on"]] == ["costing"]
     assert press(world, waits).status_code == 200

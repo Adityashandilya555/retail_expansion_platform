@@ -178,7 +178,7 @@ async def go_on(ctx: ClientContext, user_id: UUID, code: str, body: GoOnIn) -> G
             if told.first() is not None:
                 return GoOnOut(code=code, step=step["id"])
         else:
-            hidden = tasks.hidden_fields(workflow, me.levels)
+            hidden = await tasks.hidden_now(conn, workflow, me.levels)
             await _refuse(here, conn, case, workflow, step, hidden)
         open_ = await here.operaton.all_tasks({"processInstanceId": main})
         task = next((t for t in open_ if _step_of(t["taskDefinitionKey"]) == step["id"]), {})
