@@ -16,7 +16,7 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import imports, sheets, tasks
-from zm_api.errors import ServiceUnavailable, UnprocessableContent
+from zm_api.errors import FormInvalid, ServiceUnavailable, UnprocessableContent
 from zm_schema.models import Department, Region
 
 from .test_tasks_unit import matrix_retail
@@ -613,9 +613,12 @@ def test_a_saved_choice_no_longer_an_option_refuses_the_row() -> None:
     none_left["fields"]["city"]["options"] = []
     (row,) = imports.plan_cases(none_left, "store_launch", chosen, HEADERS, rows, set())
     assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
-    # while one whose options come from a data list has none of its own: its choice stands
+    # and one whose options come from a data list, once its row is gone (issue 744)
     listed = with_city_options()
     listed["fields"]["city"] |= {"options": [], "options_from": {"list": "cities"}}
+    (row,) = imports.plan_cases(listed, "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
+    listed["fields"]["city"]["options"] = [{"id": "chennai", "label": "chennai"}]
     (row,) = imports.plan_cases(listed, "store_launch", chosen, HEADERS, rows, set())
     assert row.plan.errors == [] and row.values["city"] == "chennai"
 
@@ -830,6 +833,232 @@ def test_a_person_column_keeps_to_the_rows_region_and_splits_several() -> None:
         None,
     ]
     assert [p.plan.action for p in found] == ["import", "import", "refuse", "refuse"]
+
+
+# --- issue 744: a sheet's values are checked like a form's ---------------------------------------
+
+
+def checked_workflow() -> dict[str, Any]:
+    """Matrix Retail with checks on fields of its start form, and a rule that shows one."""
+    wf = matrix_retail()
+    f = wf["fields"]
+    f["site_name"]["validate"] = {"max_length": 20}
+    f["monthly_rent"]["validate"] = {"min": 1000, "max": {"field": "rent_cap"}}
+    f["rent_cap"] = {"type": "currency", "label": "Rent cap", "required": True}
+    f["rev_share"] = {"type": "percent", "label": "Revenue share"}
+    f["owned"] = {"type": "yes_no", "label": "Owned"}
+    f["pan"] = {
+        "type": "text",
+        "label": "PAN",
+        "validate": {"pattern": "[A-Z]{5}[0-9]{4}[A-Z]", "message": "Enter a PAN"},
+    }
+    f["deposit"] = {"type": "currency", "label": "Deposit", "validate": {"min": 1}}
+    form = wf["forms"][wf["flows"][0]["start"]["form"]]
+    on = {c["field"] for form in wf["forms"].values() for s in form["sections"]
+          for r in s["rows"] for c in r}  # fmt: skip
+    more = [k for k in ("monthly_rent",) if k not in on]
+    form["sections"][0]["rows"] += [
+        [{"field": k}] for k in ("rent_cap", "rev_share", "owned", "pan", *more)
+    ]
+    form["sections"].append(
+        {
+            "key": "leased",
+            "title": "Leased",
+            "visible_if": {"field": "owned", "op": "is_false"},
+            "rows": [[{"field": "deposit"}]],
+        }
+    )
+    return wf
+
+
+MORE = {
+    "Cap": "rent_cap",
+    "Share": "rev_share",
+    "Owned": "owned",
+    "PAN": "pan",
+    "Deposit": "deposit",
+}
+CHECKED = MAPPING.model_copy(update={"columns": {**MAPPING.columns, **MORE}})
+
+
+def checked(*rows: dict[str, Any], wf: dict[str, Any] | None = None) -> list[imports.Planned]:
+    release = ui_release(workflow=wf or checked_workflow())
+    planned = imports.plan_cases(
+        release.workflow, "store_launch", CHECKED, [*HEADERS, *MORE], list(rows), set()
+    )
+    imports.with_formulas(release.forms, planned)
+    imports.refuse_unfit(release.forms, CHECKED, planned)
+    return planned
+
+
+@pytest.mark.parametrize(
+    ("cells", "error"),
+    [
+        ({"Rent": -5}, "Rent: At least 1000"),
+        ({"Site": "x" * 400}, "Site: At most 20 characters"),
+        ({"Rent": 5000, "Cap": 4000}, "Rent: At most 4000"),
+        ({"Share": "180%"}, "Share: At most 100"),
+        ({"PAN": "abc"}, "PAN: Enter a PAN"),
+        ({"Owned": "no", "Deposit": 0}, "Deposit: At least 1"),
+    ],
+)
+def test_a_value_the_form_would_refuse_is_refused_in_its_words(
+    cells: dict[str, Any], error: str
+) -> None:
+    [row] = checked(site(1, "Legal", **cells))
+    assert (row.plan.action, row.plan.errors) == ("refuse", [error])
+    assert [p.message for p in imports.problems([row])] == [error]
+    # the form's own answer to the same value
+    release = ui_release(workflow=checked_workflow())
+    key = CHECKED.columns[error.split(":")[0]]
+    form = next(f for f in release.forms.values() if key in f["schema"]["properties"])
+    with pytest.raises(FormInvalid) as said:
+        tasks._validate(form, row.values, only={key}, given=row.values)
+    assert [x.message for x in said.value.errors or []] == [error.split(": ")[1]]
+
+
+def test_a_value_the_form_takes_or_wouldnt_ask_for_comes_in() -> None:
+    rows = checked(
+        site(1, "Legal", Rent=5000),  # no cap: a bound another field gives holds once it has one
+        site(2, "Legal", Rent=5000, Cap=5000, PAN="ABCDE1234F", Share="18%"),
+        site(3, "Legal", Owned="yes", Deposit=0),  # its section is hidden: the form asks for none
+        site(4, "Legal", Rent=None),
+    )
+    assert [p.plan.errors for p in rows] == [[], [], [], []]
+    assert rows[1].values["rev_share"] == 18
+
+
+def test_a_sections_rule_says_what_the_rules_after_it_read() -> None:
+    """PR 838 review: `deposit`, hidden with its section, reads as empty, so the form asks for
+    `pan`."""
+    wf = checked_workflow()
+    wf["fields"]["pan"]["visible_if"] = {"field": "deposit", "op": "is_empty"}
+    rows = checked(
+        site(1, "Legal", Owned="yes", Deposit=500, PAN="abc"),
+        site(2, "Legal", Owned="no", Deposit=500, PAN="abc"),  # hidden: nobody is asked for it
+        wf=wf,
+    )
+    assert [p.plan.errors for p in rows] == [["PAN: Enter a PAN"], []]
+
+
+def test_a_field_on_two_forms_is_checked_by_the_one_that_shows_it_and_refused_once() -> None:
+    wf = checked_workflow()
+    first = wf["flows"][0]["start"]["form"]
+    other = next(f for k, f in wf["forms"].items() if k != first)
+    other["sections"][0]["rows"] += [[{"field": "deposit"}], [{"field": "pan"}]]
+    rows = checked(site(1, "Legal", Owned="yes", Deposit=0, PAN="abc"), wf=wf)
+    assert rows[0].plan.errors == ["Deposit: At least 1", "PAN: Enter a PAN"]
+
+
+def test_a_row_imported_before_is_skipped_whatever_the_form_says_now() -> None:
+    release = ui_release(workflow=checked_workflow())
+    planned = imports.plan_cases(
+        release.workflow, "store_launch", MAPPING, HEADERS, [site(1, "Legal", Rent=1)], {"S-01"}
+    )
+    imports.refuse_unfit(release.forms, MAPPING, planned)
+    assert (planned[0].plan.action, planned[0].plan.errors) == ("skip", ["Imported before"])
+
+
+def test_a_whole_percent_column_under_1_is_warned_about() -> None:
+    wf = checked_workflow()
+
+    def warned(*cells: Any) -> list[str]:
+        rows = [site(n, "Legal", Share=c) for n, c in enumerate(cells)]
+        return imports.percent_warnings(wf, CHECKED, rows)
+
+    [said] = warned(None, 0, 0.18, "0.2")
+    assert said.startswith("Share: every value is under 1, so 0.18 comes in as 0.18 %")
+    assert said.endswith("18%")
+    assert warned(0.18, 12) == warned("0.5%", "0.1 %") == warned(0, None) == warned("x") == []
+
+
+@pytest.mark.parametrize(
+    ("body", "row", "headers", "why"),
+    [
+        # a title that is a column's name, over headers the client doesn't know
+        (b"City\nTown,Grade\nPune,2\n", 2, ["Town", "Grade"], "Row 2 has more cells"),
+        # a title over as many rows as a sheet may have
+        (b"City\nTown\n" + b"Pune\n" * sheets.MAX_ROWS, 2, ["Town"], "The sheet has more than"),
+        # the headers are right and a row below is too wide: said, as it was when that was refused
+        (b"City,Tier\nPune,2\nGoa,1,x\nAgra,2\n", 3, ["Goa", "1", "x"], "Row 3 has more cells"),
+        (b"City,Tier\nPune,2\n", 1, ["City", "Tier"], None),
+    ],
+    ids=["title", "full", "wide", "fits"],
+)
+def test_a_first_guess_that_cant_be_the_headers_still_reaches_the_picker(
+    body: bytes, row: int, headers: list[str], why: str | None
+) -> None:
+    """PR 838 review."""
+    lines = sheets.lines("x.csv", body).lines
+    sheet, problem = imports._headed(lines, ["City", "Tier"], None)
+    assert (sheet.header_row, sheet.headers) == (row, headers)
+    assert problem is None if why is None else str(problem).startswith(why)
+
+
+def test_headers_no_row_can_be_or_the_person_picked_are_refused() -> None:
+    lines = sheets.lines("x.csv", b"City,Tier\nPune,2\nGoa,1,x\n").lines  # the last is too wide
+    for row in (None, 1):
+        with pytest.raises(UnprocessableContent, match="Row 3 has more cells"):
+            imports._headed(lines, ["City", "Tier"], row)
+
+
+def test_messages_and_the_problems_sheet_use_the_sheets_row_numbers() -> None:
+    from openpyxl import load_workbook
+
+    body = "Sites 2026\n\nID,Site,Status\n\n\nS-1,A,On hold\n\nS-1,B,Legal\n"
+    sheet = sheets.headed(sheets.lines("x.csv", body.encode()).lines, ["Site", "Status"])
+    mapping = MAPPING.model_copy(update={"columns": {"Site": "site_name"}, "dates": {}})
+    rows = sheet.stored()
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", mapping, sheet.headers, rows, set()
+    )
+    assert [p.plan.row for p in planned] == [6, 8]
+    assert planned[1].plan.errors == ["The ID S-1 is also on row 6"]
+    batch = imports.Batch(
+        **{k: None for k in imports.Batch.__annotations__}
+        | {"headers": sheet.headers, "rows": rows}
+    )
+    made = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
+    assert [made.cell(n, 1).value for n in (5, 6, 7, 8)] == ["ID", "S-1", None, "S-1"]
+    assert made.cell(8, 4).value == "The ID S-1 is also on row 6"
+    # an import uploaded before rows kept their number goes on by their place
+    old = [{k: v for k, v in r.items() if k != sheets.ROW} for r in rows]
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", mapping, sheet.headers, old, set()
+    )
+    assert [p.plan.row for p in planned] == [2, 3]
+    people = imports.plan_people(DEPTS, [], PEOPLE, [person(1) | {sheets.ROW: 9}], {})
+    assert people[0].plan.row == 9
+
+
+def test_a_lists_person_column_takes_a_name_or_an_email() -> None:
+    columns = [{"key": "city", "label": "City"}, {"key": "head", "label": "Head", "type": "user"}]
+    mapping = imports.ImportMapping(columns={"City": "city", "Head": "head"})
+    cells = ["Asha Rao", "RAVI@x.test", "Ravi Das", "Nobody", None]
+    rows = [{"City": f"C{n}", "Head": c, sheets.ROW: n + 4} for n, c in enumerate(cells)]
+    planned = imports.plan_list(columns, mapping, rows, set(), STAFF)
+    asha, ravi = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    assert [p.values.get("head") for p in planned] == [asha, ravi, None, None, None]
+    assert [p.plan.action for p in planned] == ["import", "import", "refuse", "refuse", "import"]
+    assert planned[2].plan.errors == ["Head: 2 people are named 'Ravi Das': write their email"]
+    assert planned[3].plan.row == 7
+
+
+def test_a_long_lists_options_are_matched_without_comparing_everything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options = [imports.ImportOption(id=x, label=x) for x in ("Pune", "PUNE", "Bengaluru")]
+    rows = [{"City": c} for c in ("pune", "PUNE", "Bangalore", "Bangalore", "Mysore")]
+    found = imports._matches("City", "city", "City", options, rows)
+    assert {v.value: v.suggested for v in found.values} == {
+        "pune": "Pune",
+        "PUNE": "PUNE",
+        "Bangalore": "Bengaluru",
+        "Mysore": None,
+    }
+    monkeypatch.setattr(imports, "MAX_LIKELY", 0)
+    found = imports._matches("City", "city", "City", options, rows)
+    assert [v.suggested for v in found.values if not v.exact] == [None, None]
 
 
 def test_a_refused_sheet_is_422() -> None:

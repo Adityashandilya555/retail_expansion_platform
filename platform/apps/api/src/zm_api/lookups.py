@@ -388,6 +388,30 @@ async def _options(conn: AsyncConnection, src: Source, wanted: list[str]) -> set
     return set(rows.scalars())
 
 
+async def with_options(
+    conn: AsyncConnection, workflow: Mapping[str, Any], fields: Iterable[str]
+) -> dict[str, Any]:
+    """The workflow with, on each of `fields` that is a list-backed select, the options its list
+    offers now: a sheet's values are matched to them as to a select's own (issue 744)."""
+    known = dict(workflow.get("fields", {}))
+    for key in set(fields):
+        src = source_of(workflow, key)
+        if src is None or not _is_select(workflow, key):
+            continue
+        rows = await conn.execute(
+            text(
+                'select distinct "values" ->> :c as v from app.list_rows'
+                " where list_key = :k and active and \"values\" ->> :c <> ''"
+            ),
+            {"k": src.key, "c": src.show[0]},
+        )
+        known[key] = {
+            **known[key],
+            "options": [{"id": v, "label": v} for v in sorted(rows.scalars())],
+        }
+    return {**workflow, "fields": known}
+
+
 def _is_select(workflow: Mapping[str, Any], field: str) -> bool:
     return workflow.get("fields", {}).get(field, {}).get("type") in {"select", "multi_select"}
 

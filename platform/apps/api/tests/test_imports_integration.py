@@ -82,8 +82,22 @@ def workflow() -> dict[str, Any]:
             "columns": [
                 {"key": "name", "label": "Name"},
                 {"key": "tier", "label": "Tier", "type": "number"},
+                {"key": "head", "label": "Head", "type": "user"},
             ],
         }
+    ]
+    # issue 744: a choice from that list, a percent and a bound, on the start form
+    doc["fields"] |= {
+        "zone": {
+            "type": "select",
+            "label": "Zone",
+            "options_from": {"list": "cities", "label": "name"},
+        },
+        "rev_share": {"type": "percent", "label": "Revenue share"},
+        "deposit": {"type": "currency", "label": "Deposit", "validate": {"min": 1000}},
+    }
+    doc["forms"]["start"]["sections"][0]["rows"] += [
+        [{"field": k}] for k in ("zone", "rev_share", "deposit")
     ]
     return doc
 
@@ -191,14 +205,17 @@ def post(w: World, path: str, body: Any = None, status: int = 200) -> Any:
     return response.json()
 
 
-def upload(w: World, kind: str, target: str | None, name: str, data: bytes) -> dict[str, Any]:
+def upload(
+    w: World, kind: str, target: str | None, name: str, data: bytes, status: int = 201, **more: Any
+) -> dict[str, Any]:
     body = {
         "kind": kind,
         "target": target,
         "file_name": name,
         "content": base64.b64encode(data).decode(),
+        **more,
     }
-    return post(w, "/app/admin/imports", body, 201)
+    return post(w, "/app/admin/imports", body, status)
 
 
 def run_all(w: World, import_id: str) -> dict[str, Any]:
@@ -444,3 +461,103 @@ def test_list_rows_load_once_and_undo_deactivates_them(world: World) -> None:
     assert post(world, f"/app/admin/imports/{found['id']}/undo")["count"] == 2
     [(active,)] = vault_sql("pilot", "select count(*) from app.list_rows where active")
     assert active == 0
+
+
+def test_a_title_named_as_a_column_still_lets_the_person_pick_the_headers(world: World) -> None:
+    """PR 838 review: the first guess is the title, which a wider row below rules out."""
+    body = b"City\nTown,Grade\nPune,2\n"
+    found = upload(world, "list", "cities", "cities.csv", body)
+    assert (found["header_row"], found["headers"]) == (2, ["Town", "Grade"])
+    assert found["header_problem"] == "Row 2 has more cells than the header row"
+    assert [x["row"] for x in found["first_lines"]] == [1, 2, 3]
+    picked = upload(world, "list", "cities", "cities.csv", body, header_row=2)
+    assert (picked["header_row"], picked["header_problem"]) == (2, None)
+    upload(world, "list", "cities", "cities.csv", body, 422, header_row=1)
+
+
+def test_a_sheets_values_are_checked_as_its_form_checks_them(world: World) -> None:
+    """Issue 744: a list's choices and people, percents, bounds and the sheet's own row numbers."""
+    cities = b"City,Tier,Head\nPune,2,Admin\nGoa,1,nobody\n"
+    found = upload(world, "list", "cities", "cities.csv", cities)
+    mapping: dict[str, Any] = {"columns": {"City": "name", "Tier": "tier", "Head": "head"}}
+    dry = post(world, f"/app/admin/imports/{found['id']}/dry-run", mapping)
+    assert dry["rows"][1]["errors"] == ["Head: 'nobody' isn't someone Head may name"]
+    assert run_all(world, found["id"])["imported"] == 1
+    assert vault_sql("pilot", "select \"values\" ->> 'head' from app.list_rows where active") == [
+        (str(world.users["admin"]),)
+    ]
+
+    book = Workbook()
+    book.active.title = "Cover"
+    book.active.append(["Our sites"])
+    tab = book.create_sheet("Sites")
+    tab.append(["Sites under way, 2026"])
+    tab.append(
+        ["Site ID", "Site", "Status", "Address", "Model", "Zone", "Share", "Deposit", "City"]
+    )
+    for at, zone, share, deposit in ((5, "pune", 0.18, 1000), (7, "Punee", 0.18, -5)):
+        cells = [f"V-{at}", f"Site {at}", "Legal", *REQUIRED, zone, share, deposit, "Pune"]
+        for n, value in enumerate(cells, start=1):
+            tab.cell(at, n, value)
+        tab.cell(at, 7).number_format = "0%"
+    out = io.BytesIO()
+    book.save(out)
+
+    found = upload(world, "cases", FLOW, "v.xlsx", out.getvalue())
+    assert (found["tab"], found["tabs"], found["header_row"]) == ("Sites", ["Cover", "Sites"], 2)
+    assert [x["row"] for x in found["first_lines"]] == [1, 2, 5, 7]
+    picked = upload(world, "cases", FLOW, "v.xlsx", out.getvalue(), header_row=5, tab="Sites")
+    assert (picked["header_row"], picked["headers"][0], picked["total"]) == (5, "V-5", 1)
+    upload(world, "cases", FLOW, "v.xlsx", out.getvalue(), 422, tab="Cover")
+    upload(world, "cases", FLOW, "v.xlsx", out.getvalue(), 422, header_row=3)
+
+    mapping = {
+        "id_column": "Site ID",
+        "status_column": "Status",
+        "statuses": STATUSES,
+        "columns": {
+            "Site": "site_name",
+            "Address": "address",
+            "Model": "store_model",
+            "Zone": "zone",
+            "Share": "rev_share",
+            "Deposit": "deposit",
+            "City": "city",
+        },
+    }
+    path = f"/app/admin/imports/{found['id']}"
+    zone = next(c for c in post(world, f"{path}/values", mapping) if c["field"] == "zone")
+    assert [(v["value"], v["suggested"], v["exact"]) for v in zone["values"]] == [
+        ("Punee", "Pune", False),
+        ("pune", "Pune", True),
+    ]
+    dry = post(world, f"{path}/dry-run", mapping)
+    assert [(r["row"], r["action"], r["errors"]) for r in dry["rows"]] == [
+        (5, "import", []),
+        (7, "refuse", ["Zone: 'Punee' isn't an option of Zone", "Deposit: At least 1000"]),
+    ]
+    done = run_all(world, found["id"])
+    assert (done["imported"], done["failed"]) == (1, 1) and done["errors"][0].startswith("Row 7: ")
+    values = vault_sql(
+        "pilot",
+        "select v.field, v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.imported_ref = 'V-5' and v.field in ('zone', 'rev_share', 'deposit') order by 1",
+    )
+    assert values == [("deposit", 1000), ("rev_share", 18), ("zone", "Pune")]
+
+
+def test_an_import_uploaded_before_rows_had_numbers_goes_on(world: World) -> None:
+    """Issue 744: started by the API before, continued by this one."""
+    sheet = xlsx([HEADERS, *([f"O-{n}", f"Old {n}", *[None] * 5, *REQUIRED] for n in range(22))])
+    found = upload(world, "cases", FLOW, "old.xlsx", sheet)
+    vault_sql(
+        "pilot",
+        "update app.imports set sheet_rows ="
+        " (select jsonb_agg(r - ' row' order by n) from jsonb_array_elements(sheet_rows)"
+        " with ordinality x(r, n)) where id = %s",
+        found["id"],
+    )
+    post(world, f"/app/admin/imports/{found['id']}/dry-run", site_mapping(found))
+    done = run_all(world, found["id"])
+    assert (done["failed"], done["total"]) == (22, 22)
+    assert [e.split(":")[0] for e in done["errors"]] == [f"Row {n + 2}" for n in range(22)]

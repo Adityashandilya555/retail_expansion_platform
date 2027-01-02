@@ -16,6 +16,8 @@ import { api, type AppUi } from "./session";
 import { caseNouns } from "./nouns";
 
 type ImportOut = components["schemas"]["ImportOut"];
+type SheetOut = components["schemas"]["SheetOut"];
+type SheetIn = components["schemas"]["SheetIn"];
 type ImportMapping = components["schemas"]["ImportMapping"];
 type DryRunOut = components["schemas"]["DryRunOut"];
 type ProgressOut = components["schemas"]["ProgressOut"];
@@ -78,7 +80,7 @@ function put<T>(record: Record<string, T>, key: string, value: T | null): Record
 }
 
 /** Step 1: what to import, and the file. */
-function PickFile({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut) => void }) {
+function PickFile({ ui, onDone }: { ui: AppUi | null; onDone: (found: SheetOut, sent: SheetIn) => void }) {
   const lists = useQuery({ queryKey: ["admin", "lists"], queryFn: () => must(api.GET("/app/admin/lists")) });
   const [what, setWhat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -110,7 +112,7 @@ function PickFile({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut)
     setBusy(true);
     try {
       const body = { kind, target: target || null, file_name: file.name, content: await base64(file) };
-      onDone(await must(api.POST("/app/admin/imports", { body })));
+      onDone(await must(api.POST("/app/admin/imports", { body })), body);
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Couldn't read the sheet.");
     } finally {
@@ -184,6 +186,34 @@ export function missingColumns(found: ImportOut, m: ImportMapping): string[] {
     .map((f) => `${f.label} needs a column`);
 }
 
+/** The tab and the row of headers the sheet was read by, each the person's to change: the file is read again (#744). */
+function ReadAs({ found, busy, onChange }: { found: SheetOut; busy: boolean; onChange: (as: Pick<SheetIn, "tab" | "header_row">) => void }) {
+  return (
+    <Group align="flex-end" gap="sm">
+      {found.tabs.length > 1 && (
+        <Select
+          label="Tab"
+          data={found.tabs}
+          value={found.tab}
+          allowDeselect={false}
+          disabled={busy}
+          onChange={(tab) => tab && tab !== found.tab && onChange({ tab })}
+        />
+      )}
+      <Select
+        label="Row with the headers"
+        data={found.first_lines.map((l) => ({ value: String(l.row), label: `Row ${l.row}: ${l.text}` }))}
+        value={String(found.header_row)}
+        allowDeselect={false}
+        disabled={busy}
+        onChange={(row) => row && Number(row) !== found.header_row && onChange({ tab: found.tab, header_row: Number(row) })}
+        flex={1}
+        maw={560}
+      />
+    </Group>
+  );
+}
+
 /** Step 2: one row per field with the column it comes from, three sample values, and whether the API matched it by
  * name; the columns left over are listed as not imported. */
 function Columns({ found, mapping, onChange }: { found: ImportOut; mapping: ImportMapping; onChange: (m: ImportMapping) => void }) {
@@ -254,6 +284,8 @@ function Columns({ found, mapping, onChange }: { found: ImportOut; mapping: Impo
 }
 
 const EMPTY = "\u0000empty";
+/** Options a drop-down shows at once; a longer list (a data list's rows, #744) is searched. */
+const LONG = 100;
 
 /** The mapping with `value` of `field` matched to `option` (EMPTY: leave the field empty; null: no choice). */
 export function withValue(m: ImportMapping, field: string, value: string, option: string | null): ImportMapping {
@@ -288,7 +320,7 @@ function Values({ columns, mapping, onChange }: { columns: ValueColumn[]; mappin
   return (
     <Stack gap="lg">
       {columns.map((c) => {
-        const options = [...c.options.map((o) => ({ value: o.id, label: o.label })), { value: EMPTY, label: "Leave empty" }];
+        const options = [{ value: EMPTY, label: "Leave empty" }, ...c.options.map((o) => ({ value: o.id, label: o.label }))];
         return (
           <Stack key={c.column} gap="xs">
             <Text fw={600}>{`${c.label} (column ${c.column})`}</Text>
@@ -322,6 +354,8 @@ function Values({ columns, mapping, onChange }: { columns: ValueColumn[]; mappin
                           aria-label={`${v.value} becomes`}
                           placeholder="Pick an option"
                           data={options}
+                          searchable={options.length > LONG}
+                          limit={LONG}
                           value={picked ?? null}
                           onChange={(o) => onChange(withValue(mapping, c.field, v.value, o))}
                         />
@@ -608,7 +642,8 @@ const SITE_STEPS = ["What and file", "Columns", "Values", "Statuses", "Dates", "
 const OTHER_STEPS = ["What and file", "Columns", "Values", "Dry run", "Import"];
 
 export function Import({ ui }: { ui: AppUi | null }) {
-  const [found, setFound] = useState<ImportOut | null>(null);
+  const [found, setFound] = useState<SheetOut | null>(null);
+  const [sent, setSent] = useState<SheetIn | null>(null); // the file, to read it again another way
   const [mapping, setMapping] = useState<ImportMapping>({ columns: {}, dates: {}, statuses: {}, values: {} });
   const [active, setActive] = useState(0);
   const [dry, setDry] = useState<DryRunOut | null>(null);
@@ -617,7 +652,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
   const path = found ? { params: { path: { import_id: found.id } } } : null;
   const steps = !found || found.kind === "cases" ? SITE_STEPS : OTHER_STEPS;
   const name = steps[active];
-  const values = useValueColumns(found ?? ({ id: "" } as ImportOut), mapping, !!found && active >= 2);
+  const values = useValueColumns(found ?? ({ id: "" } as SheetOut), mapping, !!found && active >= 2);
   const missing = found ? missingColumns(found, mapping) : [];
   // the API's likely matches count as chosen until the admin picks otherwise, so they need no click
   const chosen = values.data ? withSuggestions(mapping, values.data) : mapping;
@@ -641,6 +676,20 @@ export function Import({ ui }: { ui: AppUi | null }) {
       setBusy(false);
     }
   }
+
+  // a new reading of the file: what was mapped, and the last one's dry run and import, no longer apply
+  const start = (f: SheetOut) => {
+    asked.current++;
+    setFound(f);
+    setMapping(f.mapping);
+    setDry(null);
+    setProgress(null);
+  };
+
+  const readAs = (as: Pick<SheetIn, "tab" | "header_row">) =>
+    step(async () => {
+      if (sent) start(await must(api.POST("/app/admin/imports", { body: { ...sent, ...as } })));
+    });
 
   const dryRun = () =>
     step(async () => {
@@ -678,6 +727,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
 
   const restart = () => {
     setFound(null);
+    setSent(null);
     setActive(0);
     setDry(null);
     setProgress(null);
@@ -689,12 +739,9 @@ export function Import({ ui }: { ui: AppUi | null }) {
         <Stack gap="xl">
           <PickFile
             ui={ui}
-            onDone={(f) => {
-              asked.current++;
-              setFound(f);
-              setMapping(f.mapping);
-              setDry(null); // a new file: the last one's dry run and import no longer apply
-              setProgress(null);
+            onDone={(f, body) => {
+              setSent(body);
+              start(f);
               setActive(1);
             }}
           />
@@ -706,6 +753,12 @@ export function Import({ ui }: { ui: AppUi | null }) {
       return (
         <Stack gap="md">
           <Text size="sm" c="dimmed">{`${found.file_name}: ${found.total} rows.`}</Text>
+          <ReadAs found={found} busy={busy} onChange={(as) => void readAs(as)} />
+          {found.header_problem && (
+            <Alert color="yellow">
+              {`The row that looked most like the headers can't be them (${found.header_problem}), so row ${found.header_row} was read. Pick the right row, or correct the sheet and upload it again.`}
+            </Alert>
+          )}
           <Columns found={found} mapping={mapping} onChange={change} />
           {missing.map((m) => (
             <Alert key={m} color="yellow">

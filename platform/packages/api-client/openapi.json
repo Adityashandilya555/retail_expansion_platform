@@ -15656,6 +15656,18 @@
             "title": "File Name",
             "type": "string"
           },
+          "header_row": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
           "kind": {
             "enum": [
               "cases",
@@ -15664,6 +15676,18 @@
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "tab": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tab"
           },
           "target": {
             "anyOf": [
@@ -15683,6 +15707,203 @@
           "content"
         ],
         "title": "SheetIn",
+        "type": "object"
+      },
+      "SheetLine": {
+        "properties": {
+          "row": {
+            "title": "Row",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "text"
+        ],
+        "title": "SheetLine",
+        "type": "object"
+      },
+      "SheetOut": {
+        "description": "An uploaded sheet, and what else of the file could be read: send it again with another\n`header_row` or `tab` to read that (issue 744).",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ImportField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "first_lines": {
+            "items": {
+              "$ref": "#/components/schemas/SheetLine"
+            },
+            "title": "First Lines",
+            "type": "array"
+          },
+          "header_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Problem"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "headers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Headers",
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "imported": {
+            "title": "Imported",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "cases",
+              "people",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/ImportMapping"
+          },
+          "sample": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Sample",
+            "type": "array"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/ImportStage"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tab": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tab"
+          },
+          "tabs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tabs",
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "values": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "file_name",
+          "status",
+          "total",
+          "imported",
+          "skipped",
+          "failed",
+          "headers",
+          "sample",
+          "values",
+          "fields",
+          "stages",
+          "mapping",
+          "created_at",
+          "header_row",
+          "first_lines",
+          "tabs",
+          "tab",
+          "header_problem"
+        ],
+        "title": "SheetOut",
         "type": "object"
       },
       "SignedUrl": {
@@ -20737,7 +20958,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ImportOut"
+                  "$ref": "#/components/schemas/SheetOut"
                 }
               }
             },
