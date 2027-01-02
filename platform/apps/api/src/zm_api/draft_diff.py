@@ -436,6 +436,7 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Kpi, "by"): "split by",
     (m.Kpi, "where"): "only cases where",
     (m.Kpi, "reason"): "only those rejected for",
+    (m.Kpi, "with_withdrawn"): "counts withdrawn ones too",
     (m.Kpi, "range"): "period",
     (m.Kpi, "plan"): "against the plan in",
     (m.Backdrop, "kind"): "effect",

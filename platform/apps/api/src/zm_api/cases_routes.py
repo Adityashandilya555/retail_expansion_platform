@@ -139,6 +139,9 @@ class CaseRow(_Model):
     business_code: str | None = None
     """Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field
     is filled, or when the user may not see it."""
+    closing_to: Literal["rejected", "closed", "withdrawn"] | None = None
+    """What a `closing` case ends as once its clean-up is done: it is that already for every
+    figure (issue 709)."""
 
 
 class FieldOut(_Model):

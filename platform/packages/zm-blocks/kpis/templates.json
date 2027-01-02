@@ -110,7 +110,7 @@
       "period": "This quarter",
       "icon": "folder",
       "drawing": "trays",
-      "fits": ["rejected", "closed"],
+      "fits": ["rejected", "closed", "withdrawn", "in_cleanup"],
       "needs": [],
       "sample": {"value": 17, "groups": [{"key": "rent_too_high", "label": "Rent too high", "value": 7}, {"key": "low_footfall", "label": "Low footfall", "value": 5}, {"key": "title_unclear", "label": "Title unclear", "value": 3}, {"key": "too_small", "label": "Too small", "value": 2}], "delta": 2}
     },

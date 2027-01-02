@@ -2,7 +2,8 @@
 
 The facts come from the client's own database, through the versioned warehouse functions:
 `app.wh_v2_stages` (one row per stage run: start, end and how it ended, migration 0028) and
-`app.wh_v1_cases` (each case's end, 0017). They hold ids, keys, times and states only, never a
+`app.wh_v1_cases` (each case's process, 0017), with a case's end taken from the decision, before its
+clean-up (`_ENDS`, issue 709). They hold ids, keys, times and states only, never a
 field value (D5). A `sum` or an `average` (issue 457) also reads the values of its field, and of
 the select field it is split by, from `app.case_values`: those fields' alone, and only people
 whose level sees them get the KPI (`visible`). The agent never writes SQL: a KPI is a type, stage
@@ -42,6 +43,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, pauses, tasks, workdays
+from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
 from zm_api.pauses import Pause, paused
 from zm_schema import audience
 from zm_schema.blocks import steps_in
@@ -50,8 +52,10 @@ from zm_schema.models import Calendar
 
 Unit = Literal["count", "days", "number", "currency", "percent"]
 AMOUNTS = ("sum", "average")
-ENDINGS = ("rejected", "closed")
-CASES = (*AMOUNTS, *ENDINGS, "count", "open", "overdue")
+ENDINGS = ("rejected", "closed", "withdrawn")
+ENDED_EARLY = (*ENDINGS, "in_cleanup")
+"""The types over cases that ended before their last stage (issue 709)."""
+CASES = (*AMOUNTS, *ENDED_EARLY, "count", "open", "overdue")
 """The types that are a figure over a set of cases (`_cases`)."""
 DAY = 86_400.0
 CACHE_SECONDS = 300.0
@@ -75,7 +79,8 @@ class Run:
 
 @dataclass(frozen=True)
 class CaseSpan:
-    """When a case started and ended (null while it runs)."""
+    """When a case started and ended (null while it runs): a rejected, closed or withdrawn one on
+    the decision, whether or not its clean-up is done (issue 709)."""
 
     case: str
     flow: str
@@ -86,7 +91,7 @@ class CaseSpan:
     status: str | None = None
     """The key of its business status now (#231)."""
     end_state: str | None = None
-    """`completed`, `rejected` or `closed` once it ended."""
+    """`completed`, `rejected`, `closed` or `withdrawn` once it ended."""
     ended_in: str | None = None
     """The stage of the decision that rejected or closed it (issue 458), with the reason picked."""
     reason: str | None = None
@@ -95,6 +100,8 @@ class CaseSpan:
     """The release it is on."""
     status_label: str | None = None
     """What that status was called when the case got it, as the case list shows it."""
+    cleaned_at: datetime | None = None
+    """When its process ended, its clean-up done; null while that is open."""
 
 
 @dataclass(frozen=True)
@@ -395,7 +402,7 @@ def _cases(
     sla: Mapping[tuple[str, str], Mapping[str, Any]],
 ) -> dict[str, float]:
     """The cases a KPI of `CASES` counts over [lo, hi), each with what it counts for: those that
-    reached `to` or ended (`rejected`, `closed`) in it, else those open, or overdue, at `hi`; of
+    reached `to` or ended (`ENDINGS`) in it, else those open, overdue or in clean-up at `hi`; of
     them the ones its `where` and `reason` leave. One, or for a `sum` or an `average` its field as
     it was at `hi`; there a case without a number is left out."""
     kind = kpi["type"]
@@ -408,10 +415,19 @@ def _cases(
         found = {
             c.case
             for c in ix.cases
-            if c.end_state == kind
+            if (c.end_state == kind or (c.end_state == "withdrawn" and _withdrawn_too(kpi)))
             and c.ended_at is not None
             and lo <= c.ended_at < hi
             and kpi.get("reason") in (None, c.reason)
+        }
+    elif kind == "in_cleanup":
+        found = {
+            c.case
+            for c in ix.cases
+            if c.end_state in ENDINGS
+            and c.ended_at is not None
+            and c.ended_at < hi
+            and (c.cleaned_at is None or c.cleaned_at >= hi)
         }
     else:
         found = _running(ix, hi)
@@ -436,6 +452,11 @@ def _cases(
     return {
         c: v for c, v in amounts.items() if isinstance(v, int | float) and not isinstance(v, bool)
     }
+
+
+def _withdrawn_too(kpi: Mapping[str, Any]) -> bool:
+    """A `closed` figure from before `withdrawn` was a type of its own counts both (issue 709)."""
+    return kpi["type"] == "closed" and kpi.get("with_withdrawn") is not False
 
 
 def _total(kind: str, amounts: Collection[float]) -> float | None:
@@ -478,7 +499,7 @@ def split(
             now = r.started_at < hi and (r.ended_at is None or r.ended_at >= hi)
             if now and r.end_state != "skipped" and (d := owner.get((r.flow, r.stage))):
                 groups.setdefault(r.case, set()).add(d)
-        if kpi["type"] in ENDINGS:  # it is in no stage any more: whose decision ended it
+        if kpi["type"] in ENDED_EARLY:  # it is in no stage any more: whose decision ended it
             decided = {c: owner.get((s.flow, s.ended_in or "")) for c, s in spans.items()}
             groups = {c: {d} for c, d in decided.items() if d}
     elif by == "reason":
@@ -517,9 +538,9 @@ def measure(
     stage: str | None = None,
     known: Collection[str] = (),
 ) -> float | None:
-    """The KPI over [lo, hi): what happened in it (count, rejected, closed, duration,
-    stage_duration, a sum or an average with `to`), or how things stood at `hi` (open, overdue, a
-    sum or an average). `stage`
+    """The KPI over [lo, hi): what happened in it (count, rejected, closed, withdrawn, duration,
+    stage_duration, a sum or an average with `to`), or how things stood at `hi` (open, overdue,
+    in_cleanup, a sum or an average). `stage`
     narrows stage_duration to one stage; without it, stage_duration counts the runs of `known`
     stages only (a sub-flow use's own run spans its stages: it isn't one). None: the average of
     nothing."""
@@ -612,7 +633,11 @@ def definition(workflow: Mapping[str, Any], kpi: Mapping[str, Any], range_: str 
     elif kind == "open":
         said = f"{many} open now"
     elif kind in ENDINGS:
-        said = f"{many} {kind} {when}"
+        said = f"{many} {'closed or withdrawn' if _withdrawn_too(kpi) else kind} {when}"
+        if kind != "withdrawn":  # which is never reopened
+            said += " and not reopened"
+    elif kind == "in_cleanup":
+        said = f"{many} rejected, closed or withdrawn whose clean-up is still open"
     else:
         said = f"{many} that finished {end} {when}"
     only = []
@@ -833,6 +858,19 @@ def visible(
 # --- facts from the client's database ------------------------------------------------------------
 
 
+_ENDS = (
+    "left join (select x.run, min(x.time_) at time zone 'UTC' as at from ("
+    "select d.proc_inst_id_ as run, d.time_, bool_or(d.text_ = 'open') over"
+    " (partition by d.proc_inst_id_ order by d.time_ desc, d.sequence_counter_ desc) as reopened"
+    " from operaton.act_hi_detail d where d.name_ = 'case_status'"
+    ") x where not x.reopened group by x.run) e on e.run = c.process_instance_id"
+)
+"""When the case's end was decided, as `e.at`: the first `case_status` since it was last `open`. A
+reopened case's new instance starts with the old ending, then is set `open` (`repair._reopen`). Null
+for one that runs. Read for all cases at once: looked up per case, it took the square of their
+number."""
+
+
 async def load_facts(
     conn: AsyncConnection,
     fields: Collection[str] = (),
@@ -859,9 +897,12 @@ async def load_facts(
     spans = (
         await conn.execute(
             text(
-                "select c.code, v.flow_key, c.created_at, v.ended_at, c.archived_at, c.status_key,"
-                " v.end_state, c.release_version, c.status_label"
+                "select c.code, v.flow_key, c.created_at, coalesce(e.at, v.ended_at) as ended_at,"
+                " c.archived_at, c.status_key,"
+                f" coalesce(nullif({ENDING_SQL}, 'open'), v.end_state) as end_state,"
+                " c.release_version, c.status_label, v.ended_at as cleaned_at"
                 " from app.wh_v1_cases('-infinity') v join app.cases c on c.id = v.case_id"
+                f" {CASE_STATUS_SQL} {_ENDS}"
                 " where c.deleting_at is null"
             )
         )
@@ -896,7 +937,13 @@ async def load_facts(
         for code, key, at, value in filled:
             values.setdefault((code, key), []).append((at, value))
     cases = [
-        CaseSpan(*r[:7], release=r.release_version, status_label=r.status_label) for r in spans
+        CaseSpan(
+            *r[:7],
+            release=r.release_version,
+            status_label=r.status_label,
+            cleaned_at=r.cleaned_at,
+        )
+        for r in spans
     ]
     if decisions:
         cases = await _decided(conn, cases)

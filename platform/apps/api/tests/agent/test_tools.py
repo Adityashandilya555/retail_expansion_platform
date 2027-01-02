@@ -1494,6 +1494,7 @@ KPI = {
     "status": None,
     "status_of": None,
     "plan": None,
+    "with_withdrawn": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -4900,6 +4901,8 @@ def test_the_background_is_the_apps_by_name_and_null_takes_it_off(held: SimpleNa
         ({"visible_to": ["ghosts"]}, "unknown department 'ghosts'"),
         ({"type": "sum", "from": None}, "A sum KPI needs 'field'"),
         ({"field": "monthly_rent"}, "A duration KPI takes no 'field'"),
+        ({"type": "closed", "from": None, "to": None}, "A closed KPI needs 'with_withdrawn'"),
+        ({"with_withdrawn": False}, "A duration KPI takes no 'with_withdrawn'"),
         ({"type": "sum", "from": None, "field": "store_model"}, "is not a number filled"),
     ],
 )
@@ -4942,6 +4945,20 @@ def test_a_kpi_counts_the_cases_rejected_for_a_reason(held: SimpleNamespace) -> 
     assert result["ok"] is True, result
     kpi = next(k for k in held.doc["kpis"] if k["key"] == "legal_days")
     assert (kpi["reason"], kpi["range"], kpi["where"]) == ("legal", "1m", kiosks)
+
+
+def test_a_closed_kpi_says_whether_it_counts_withdrawn_cases(held: SimpleNamespace) -> None:
+    """Issue 709: "sites we lost" are three figures; one from before counts both until changed."""
+    base = {**KPI, "from": None, "to": None, "stat": "median"}
+    for kind, apart in (("closed", False), ("withdrawn", None), ("in_cleanup", None)):
+        args = {**base, "key": f"n_{kind}", "type": kind, "with_withdrawn": apart}
+        assert call(held, "add_kpi", sent("add_kpi", args))["ok"] is True
+    stored = {k["key"]: k.get("with_withdrawn") for k in held.doc["kpis"]}
+    assert (stored["n_closed"], stored["n_withdrawn"], stored["n_in_cleanup"]) == (
+        False,
+        None,
+        None,
+    )
 
 
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:

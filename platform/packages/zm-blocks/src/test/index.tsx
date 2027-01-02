@@ -122,6 +122,7 @@ export const sampleUi: AppUi = {
       start_form: null,
       statuses: [],
       status_from: "highest_rank",
+      withdraw: false,
       document_fields: [
         { key: "loi_file", label: "Signed LOI", type: "document" },
         { key: "dd_report", label: "DD report", type: "document" },

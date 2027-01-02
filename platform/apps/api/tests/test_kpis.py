@@ -309,9 +309,55 @@ def test_a_figure_says_what_it_is_narrowed_by_in_the_labels_people_know() -> Non
     assert said == [
         "Sites open now, only where the status is LOI signed.",
         f"Sites open now, only where {legal}'s status is LOI signed.",
-        "Sites rejected in the last 12 months, only where the status is LOI signed and the reason"
-        " is Rent.",
+        "Sites rejected in the last 12 months and not reopened, only where the status is LOI signed"
+        " and the reason is Rent.",
     ]
+
+
+def test_closed_withdrawn_and_in_cleanup_are_figures_of_their_own() -> None:
+    """Issue 709: k closed and l withdrawn, both cleaned up; m rejected last month and n withdrawn
+    this one, their clean-up open. A `closed` figure from before counts withdrawn sites too."""
+    began, this, last = at(2026, 10, 1), at(2026, 12, 2), at(2026, 11, 20)
+
+    def end(case: str, day: datetime, how: str, cleaned: datetime | None) -> CaseSpan:
+        return CaseSpan(case, "store_launch", began, day, end_state=how, cleaned_at=cleaned)
+
+    found = Facts(
+        [
+            CaseSpan("j", "store_launch", began, None),
+            end("k", this, "closed", at(2026, 12, 4)),
+            end("l", this, "withdrawn", this),
+            end("m", last, "rejected", None),
+            end("n", this, "withdrawn", None),
+        ],
+        [],
+    )
+    wf = matrix_retail()
+
+    def figure(kind: str, **more: Any) -> tuple[set[str], list[float | None], str]:
+        k = {"key": "k", "label": "K", "type": kind, "per": "month", **more}
+        [out] = kpis.compute(wf, [k], found, NOW)
+        return set(out.cases or ()), [p.value for p in out.series][-2:], out.definition
+
+    when = "in the last 12 months"
+    assert figure("closed", with_withdrawn=False) == (
+        {"k"},
+        [0, 1],
+        f"Sites closed {when} and not reopened.",
+    )
+    assert figure("closed") == (
+        {"k", "l", "n"},
+        [0, 3],
+        f"Sites closed or withdrawn {when} and not reopened.",
+    )
+    assert figure("withdrawn") == ({"l", "n"}, [0, 2], f"Sites withdrawn {when}.")
+    assert figure("in_cleanup") == (
+        {"m", "n"},
+        [1, 2],
+        "Sites rejected, closed or withdrawn whose clean-up is still open.",
+    )
+    assert figure("rejected")[:2] == ({"m"}, [1, 0])
+    assert figure("open")[:2] == ({"j"}, [4, 1])
 
 
 def test_stage_duration_overall_and_per_stage_in_flow_order() -> None:

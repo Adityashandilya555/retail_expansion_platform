@@ -137,6 +137,8 @@ class UiFlow(BaseModel):
     """The flow's business statuses in flow order: the case table's status filter offers each."""
     status_from: Literal["last_change", "highest_rank", "per_department"] = "highest_rank"
     """`per_department`: the case page and lists show each department's status (issue 465)."""
+    withdraw: bool = False
+    """People may withdraw its cases (issue 709): a case table shows a Withdrawn tab."""
 
 
 class AppUi(BaseModel):
@@ -290,6 +292,7 @@ def visible_ui(
             document_fields=document_fields(wf, f, hidden),
             statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],
             status_from=f.status_from,
+            withdraw=f.controls is not None and f.controls.withdraw is not None,
         )
         for f in wf.flows
     ]

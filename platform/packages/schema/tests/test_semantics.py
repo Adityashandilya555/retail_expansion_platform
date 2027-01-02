@@ -1329,6 +1329,11 @@ def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, An
         {"key": "e", **base, "type": "open", "by": "reason"},
         {"key": "f", **base, "type": "stage_duration", "where": pune},
         {"key": "g", **base, "to": flow["stages"][0]["key"]},
+        {"key": "ok4", **base, "type": "closed", "with_withdrawn": False},
+        {"key": "ok5", **base, "type": "withdrawn", "by": "department", "where": pune},
+        {"key": "ok6", **base, "type": "in_cleanup", "by": "department"},
+        {"key": "h", **base, "type": "withdrawn", "reason": "legal"},
+        {"key": "i", **base, "with_withdrawn": False},
     ]
     of = f"in '{flow['key']}'"
     assert {e.path: e.message for e in validate(two_flows)} == {
@@ -1339,6 +1344,8 @@ def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, An
         "kpis[7].by": "only a rejected or closed KPI is split by reason",
         "kpis[8].where": "a stage_duration KPI takes no 'where'",
         "kpis[9].to": "a rejected KPI takes no 'to'",
+        "kpis[13].reason": "a withdrawn KPI takes no 'reason'",
+        "kpis[14].with_withdrawn": "a rejected KPI takes no 'with_withdrawn'",
     }
 
 

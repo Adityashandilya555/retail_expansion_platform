@@ -56,6 +56,8 @@ class KpiValue(_Model):
         "overdue",
         "rejected",
         "closed",
+        "withdrawn",
+        "in_cleanup",
         "stage_duration",
         "sum",
         "average",
@@ -67,9 +69,10 @@ class KpiValue(_Model):
     field_unit: str | None = None
     """The unit of a `number` or `computed` field, e.g. `sq_ft`."""
     value: float | None
-    """Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and
-    `closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for
-    `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+    """Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected`,
+    `closed` and `withdrawn`, those that ended so, from the day it was decided), or days
+    (`duration`, `stage_duration`, rounded to 0.1); for `open`, `overdue` and `in_cleanup` (ended,
+    their clean-up still open), how many are now; `sum` and `average`, of the field over the open
     cases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing
     to average (a `sum` of nothing is 0)."""
     previous: float | None
@@ -299,7 +302,7 @@ async def get_kpis(
     region = workdays.calendar_of(wf).region_field
 
     fields = sorted(kpis.reads(wf.get("kpis", [])))
-    decisions = any(k["type"] in kpis.ENDINGS for k in wf.get("kpis", []))
+    decisions = any(k["type"] in kpis.ENDED_EARLY for k in wf.get("kpis", []))
 
     async def load() -> kpis.Facts:
         async with ctx.db.connect() as conn:

@@ -87,7 +87,7 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
 }
 
 /** case_table v1 (S1-25, #92) and v2 (S3-36): a flow's cases, e.g. the Sites list. A row opens the
- * case page. Tabs with counts (`?tab=`, default Active / Completed / Rejected / Closed) split the cases as
+ * case page. Tabs with counts (`?tab=`, default Active / Completed / Rejected / Closed, and Withdrawn) split the cases as
  * kpi_strip tiles count them; the stage filter (`?stage=`) is chips with counts for a short flow and
  * a searchable Stage dropdown of the stages holding the tab's cases for a long one; a case counts
  * and filters under every stage it is open in (parallel lanes). The `status_label` column
@@ -107,13 +107,16 @@ export function CaseTable({ props, ui, page }: BlockProps) {
     flow: flowKey,
     columns: chosen,
     stages: only,
-    tabs = DEFAULT_TABS,
+    tabs: chosenTabs = DEFAULT_TABS,
     view = "table",
     subtitle_fields: subtitleFields = [],
     filters = [],
     status_of: statusOf,
   } = props as Props;
   const flow = flowOf(ui, flowKey);
+  // issue 709: beside a Closed tab, also on a page made before there was a Withdrawn one
+  const apart = flow?.withdraw && chosenTabs.some((t) => t.kind === "closed" && !t.stage) && !chosenTabs.some((t) => t.kind === "withdrawn");
+  const tabs: Tab[] = apart ? [...chosenTabs, { kind: "withdrawn" }] : chosenTabs;
   const navigate = useNavigate();
   const picks = usePicks();
   const own = prefixOf(page, ui, props); // this list's names, another list on the page has others (issue 750)
@@ -158,6 +161,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
       done: at ? `Past ${at}` : "Completed",
       rejected: at ? `Rejected in ${at}` : "Rejected",
       closed: at ? `Closed in ${at}` : "Closed",
+      withdrawn: at ? `Withdrawn in ${at}` : "Withdrawn",
     };
     return t.label ?? named[t.kind];
   };
@@ -165,9 +169,9 @@ export function CaseTable({ props, ui, page }: BlockProps) {
   const scoped = all.filter((c) => inTableScope(c, only));
   /** Hidden on every case: nothing to sort or filter by. */
   const unseen = (key: string) => all.length > 0 && all.every((c) => isHidden(c, key));
-  // issue 552: a page made before the Rejected tab shows its rejected cases under Closed
-  const closedToo = !tabs.some((t) => t.kind === "rejected");
-  const inOne = (t: Tab, c: CaseRow) => inTile(t, c) || (closedToo && t.kind === "closed" && inTile({ ...t, kind: "rejected" }, c));
+  // a page without a Rejected (issue 552) or a Withdrawn tab (issue 709) shows those cases under Closed
+  const closedToo = (["rejected", "withdrawn"] as const).filter((kind) => !tabs.some((t) => t.kind === kind));
+  const inOne = (t: Tab, c: CaseRow) => inTile(t, c) || (t.kind === "closed" && closedToo.some((kind) => inTile({ ...t, kind }, c)));
   const inTab = scoped.filter((c) => !tab || inOne(tab, c));
   const listed = new Set(kpi?.cases);
   const inView = byTile ? scoped.filter((c) => (tile ? inTile(tile, c) : listed.has(c.code))) : inTab;
