@@ -623,7 +623,8 @@ def _case_told(doc: Doc) -> Iterator[Gap]:
         return
     item = items_of(doc).get(TOLD, {})
     agreed = item.get("state") == "answered"
-    if agreed and item.get("process") == process.digest(doc):
+    now = process.digest(doc)
+    if agreed and item.get("process") == now:
         return
     yield Gap(
         "case_told",
@@ -639,6 +640,7 @@ def _case_told(doc: Doc) -> Iterator[Gap]:
         else "the owner hasn't heard one case from start to end: tell them a normal one and one"
         f" with a no, from `explain_flow`, and save their yes as `{TOLD}`",
         "set_brief",
+        about=now,  # passed for this process only, as the yes is
     )
 
 

@@ -741,6 +741,10 @@ class _Around:
             way = _Way((*([way] if way and any(way.steps()) else []), *own), every=True)
         starts = _when(way) if way and any(way.steps()) else "the case's start"
         row: dict[str, Any] = {"step": step.name, "stage": stage.name, "waits_for": starts}
+        first = next((x for x in _walk(stage.tasks) if not isinstance(x, RuleStep)), None)
+        entry = step if own else stage if step is first and stage.after else None
+        if entry is not None and entry.if_not_met is not None:
+            row["if_that_cant_be_met"] = _not_met(entry)
         if not isinstance(step, Task):
             return {**row, "who": "nobody: it goes by itself",
                     "does": self._by_itself(stage, step)[1]}  # fmt: skip
@@ -952,6 +956,18 @@ def _time(iso: str) -> str:
     """`P2DT4H` as "2 days and 4 hours"."""
     found = re.findall(r"(\d+)([WDHMS])", iso)
     return " and ".join(f"{n} {_UNITS[u]}{'' if n == '1' else 's'}" for n, u in found) or iso
+
+
+def _not_met(entry: Stage | Task) -> str:
+    """What the draft does with a stage, or a step, once what it waits for can't be met any more."""
+    match entry.if_not_met:
+        case NotMetReject():
+            return f'the case is rejected ("{entry.if_not_met.reason}")'
+        case "skip":
+            return "it is skipped"
+        case "start":
+            return "it starts anyway"
+    return "it waits until someone starts it"
 
 
 def _allowed(task: Task) -> str:
