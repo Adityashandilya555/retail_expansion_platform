@@ -79,7 +79,8 @@ export interface paths {
         };
         /**
          * Get Attention
-         * @description The cases a failed step holds up, the longest wait first. Client admins only.
+         * @description The cases a failed step holds up, and the answers one person replaced for another (issue
+         *     644), the longest wait first. Client admins only.
          */
         get: operations["get_attention_app_admin_attention_get"];
         put?: never;
@@ -1612,6 +1613,28 @@ export interface paths {
         get: operations["get_case_approvals_app_cases__code__missing_approvals_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/overwrites/{review}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Overwrite
+         * @description What the case says may stand, though one person's answer replaced another's (issue 644). 404
+         *     for a case out of the user's scope, a review that isn't theirs to close, or one that is closed;
+         *     409 when the value changed since they looked.
+         */
+        post: operations["accept_overwrite_app_cases__code__overwrites__review__accept_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5050,6 +5073,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AcceptIn */
+        AcceptIn: {
+            /**
+             * Seen
+             * @description The review's `seen`: what the case said when the user looked.
+             */
+            seen: number;
+        };
         /** ActivityOut */
         ActivityOut: {
             /**
@@ -5484,16 +5515,19 @@ export interface components {
              *     the engine refused it, not for their answers; `id` is the submission's. No Retry: they send it
              *     again once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but
              *     the engine can't go on with this one; no Retry, as it is tried again all the time.
+             *     `replaced` (issue 644): nothing is stuck; one person's answer replaced another's although a rule
+             *     reads it, `overwrite`, to accept or correct.
              * @default incident
              * @enum {string}
              */
-            kind: "incident" | "unsaved" | "waiting" | "refused" | "unheard";
+            kind: "incident" | "unsaved" | "waiting" | "refused" | "unheard" | "replaced";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
              *     internals; the worker's reasons are written for people.
              */
             message: string | null;
+            overwrite?: components["schemas"]["OverwriteOut"] | null;
             /**
              * Since
              * Format: date-time
@@ -6033,6 +6067,14 @@ export interface components {
             /** Open Tasks */
             open_tasks: number;
             /**
+             * Overwrites
+             * @description Answers one person replaced for another although both steps were open, and a rule reads them
+             *     (issue 644): for a client admin and whoever may correct the field, to accept (`POST
+             *     /app/cases/{code}/overwrites/{id}/accept`) or correct. Gone once either is done.
+             * @default []
+             */
+            overwrites: components["schemas"]["OverwriteOut"][];
+            /**
              * Priority
              * @description How urgent the case is now (issue 558); null when its flow sets no priority.
              */
@@ -6498,6 +6540,12 @@ export interface components {
             field: string;
             /** Label */
             label: string;
+            /**
+             * Needs Reason
+             * @description A rule reads it, so the submit also says why, in `replace_reason` (issue 644).
+             * @default false
+             */
+            needs_reason: boolean;
             /**
              * Saved
              * @description The case's value now, and `yours`, the one sent: people by name.
@@ -10012,6 +10060,74 @@ export interface components {
              */
             to_version: number | null;
         };
+        /**
+         * OverwriteOut
+         * @description An answer replaced by another person's, for somebody to accept or correct (issue 644).
+         */
+        OverwriteOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /**
+             * Changed
+             * @description The case says something else by now: `now`, saved by `now_by_name`.
+             * @default false
+             */
+            changed: boolean;
+            /** Field */
+            field: string;
+            /**
+             * Had
+             * @description What it was, and `value`, what replaced it: people by name.
+             */
+            had: unknown;
+            /** Had By Name */
+            had_by_name: string | null;
+            /**
+             * Hidden
+             * @description The field is hidden from this user: neither answer is told.
+             * @default false
+             */
+            hidden: boolean;
+            /** Id */
+            id: number;
+            /** Label */
+            label: string;
+            /** Now */
+            now: unknown;
+            /** Now By Name */
+            now_by_name: string | null;
+            /**
+             * Property
+             * @description The field's schema on its form, to draw both with.
+             */
+            property: {
+                [key: string]: unknown;
+            } | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Rules
+             * @description The rules that read it, in words.
+             * @default []
+             */
+            rules: string[];
+            /**
+             * Seen
+             * @description Sent back to accept it: what the case said when this was read.
+             */
+            seen: number;
+            /** Type */
+            type: string | null;
+            /** Unit */
+            unit: string | null;
+            /** Value */
+            value: unknown;
+        };
         /** Overwritten */
         Overwritten: {
             /** Cases */
@@ -12012,6 +12128,12 @@ export interface components {
              *     with `reject`.
              */
             reason?: string | null;
+            /**
+             * Replace Reason
+             * @description Why this replaces an answer another person gave while this step was open, needed where
+             *     `changed` says `needs_reason` (issue 644).
+             */
+            replace_reason?: string | null;
             /**
              * Seen
              * @description The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both
@@ -16046,6 +16168,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CaseApprovalOut"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    accept_overwrite_app_cases__code__overwrites__review__accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                review: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

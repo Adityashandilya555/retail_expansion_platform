@@ -208,13 +208,16 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   );
 }
 
-type Asking = { changed: NonNullable<Problem["changed"]>; answer: (replace: boolean) => void };
+/** `answer`: why, or no words where none are needed; null: go back. */
+type Asking = { changed: NonNullable<Problem["changed"]>; answer: (replace: { why?: string } | null) => void };
 
 /** Someone saved another value of a field since this form was opened (issue 477): theirs and the user's, to choose. */
 function Changed({ changed, answer, fields }: Asking & { fields: Record<string, FieldSchema> }) {
   const value = (field: string, v: unknown) => <FieldValue flow={undefined} field={field} property={fields[field]} value={v} />;
+  const [why, setWhy] = useState("");
+  const needed = changed.some((c) => c.needs_reason); // issue 644: a rule goes by it
   return (
-    <Modal opened onClose={() => answer(false)} title="Changed since you opened this step">
+    <Modal opened onClose={() => answer(null)} title={needed ? "Someone else answered this too" : "Changed since you opened this step"}>
       <Stack gap="md">
         {changed.map((c) => (
           <Stack key={c.field} gap={4} role="group" aria-label={c.label}>
@@ -225,11 +228,14 @@ function Changed({ changed, answer, fields }: Asking & { fields: Record<string, 
             <Text size="sm">Yours: {value(c.field, c.yours)}</Text>
           </Stack>
         ))}
+        {needed && <Textarea label="Why is yours right?" description="A rule goes by this answer. The other person is told, and your admin sees both." required maxLength={1000} autosize value={why} onChange={(e) => setWhy(e.currentTarget.value)} />}
         <Group justify="flex-end">
-          <Button variant="default" onClick={() => answer(false)}>
+          <Button variant="default" onClick={() => answer(null)}>
             Go back
           </Button>
-          <Button onClick={() => answer(true)}>Replace with mine</Button>
+          <Button disabled={needed && !why.trim()} onClick={() => answer(needed ? { why: why.trim() } : {})}>
+            Replace with mine
+          </Button>
         </Group>
       </Stack>
     </Modal>
@@ -290,17 +296,19 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       return false;
     }
     let seen = opened;
+    let replacing: string | undefined; // why it replaces someone else's answer (issue 644)
     const send = () => api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, seen, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
+      body: { values, seen, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }), ...(replacing && { replace_reason: replacing }) },
     });
     let sent = await send();
     // issue 477: someone saved another value meanwhile; asked again when a newer one still comes in
     while (sent.error?.changed) {
       const { changed } = sent.error;
-      const replace = await new Promise<boolean>((answer) => setAsking({ changed, answer }));
+      const replace = await new Promise<{ why?: string } | null>((answer) => setAsking({ changed, answer }));
       setAsking(null);
       if (!replace) return false;
+      replacing = replace.why ?? replacing;
       seen = { ...seen, ...Object.fromEntries(changed.map((c) => [c.field, c.seen])) };
       sent = await send();
     }

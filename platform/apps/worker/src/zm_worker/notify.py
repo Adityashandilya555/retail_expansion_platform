@@ -46,6 +46,7 @@ from zm_api import (
     missing_approvals,
     missing_details,
     notifications,
+    overwrite_reviews,
     reassign,
     sandbox,
     tasks,
@@ -873,6 +874,8 @@ def title(
         "due_soon": f"{(event['payload'] or {}).get('head', 'Due soon')}: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
+        overwrite_reviews.KIND: f"{event.get('by_name') or 'Someone'} replaced your answer to"
+        f" {(event['payload'] or {}).get('field', '')} ({code})",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
         notifications.NOT_TAKEN: f"Nobody has taken {name} ({code}) yet",
         notifications.NOT_SENT: f"Not sent: {name} ({code})."
@@ -1079,7 +1082,7 @@ async def _wanted(
     rule drives. Active users only; never the one who did it."""
     kind, payload = event["kind"], event["payload"] or {}
     pairs: list[tuple[Any, str]]
-    if kind in ("mentioned", "follow_up_due", notifications.NOT_SENT):
+    if kind in ("mentioned", "follow_up_due", notifications.NOT_SENT, overwrite_reviews.KIND):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
@@ -1211,7 +1214,8 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
             ).mappings()
         }
         workflows = await tasks._workflows(conn, {c["release_version"] for c in found.values()})
-        doers = {e["actor"] for e in events if e["kind"] in MOVES and e["actor"]}
+        named = (*MOVES, overwrite_reviews.KIND)
+        doers = {e["actor"] for e in events if e["kind"] in named and e["actor"]}
         names = await tasks.names_of(conn, doers) if doers else {}
     for event in events:
         event["by_name"] = names.get(str(event["actor"]))

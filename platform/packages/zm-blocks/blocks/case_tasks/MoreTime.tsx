@@ -62,7 +62,7 @@ export function TimeLine({ task, give, answer }: { task: string; give: ReactNode
       <Stack gap={2}>
         {time.agreed && (
           <Text size="sm">
-            Due {day(time.agreed.due)}, was {day(time.agreed.was)}. Agreed by {time.agreed.by_name ?? "someone who has left"}: {time.agreed.reason}
+            Due {day(time.agreed.due)}, was {day(time.agreed.was)}. Agreed{time.agreed.by_name ? ` by ${time.agreed.by_name}` : ""}: {time.agreed.reason}
             {time.agreed.checking && " (checking that the step hasn't ended)"}
           </Text>
         )}

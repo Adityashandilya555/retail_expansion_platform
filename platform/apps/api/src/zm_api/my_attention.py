@@ -71,9 +71,10 @@ class Waiting:
     request: Extension
     task: str
     mine: bool
-    hides_item: bool
-    hidden: Collection[str]
-    """The fields they may not see."""
+    me: more_time.Who
+    steps: more_time.Ladder
+    hidden: set[str]
+    """The fields they may not see, but for those only the start form hides."""
 
 
 async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
@@ -118,9 +119,8 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
             if not viewer.admits(case.code):
                 continue
         hidden = newly | tasks.hidden_fields(workflow, me.levels)
-        secret = tasks.for_each_field(workflow, x.task_key) in hidden
         kind: Literal["decide", "asked"] = "asked" if x.asked_by == user_id else "decide"
-        out.append(Waiting(kind, x, group[0].id, mine, secret, hidden))
+        out.append(Waiting(kind, x, group[0].id, mine, me, steps, hidden))
     return out
 
 
@@ -151,18 +151,24 @@ async def _requests(ctx: ClientContext, user_id: UUID) -> list[Item]:
     items = {i.id: i for i, _, _ in await tasks._items(ctx, raw, None)}
     async with ctx.db.connect() as conn:
         names = await more_time.names(conn, {w.request.asked_by for w in found})
+        starts = await cases._start_forms(conn, {w.steps.step.case.release_version for w in found})
     steps = await more_time.steps_of(ctx, [w.request for w in found])
     out = []
     for w in found:
         step = steps.get(w.request.id)
         if (item := items.get(w.task)) is not None and step is not None:  # open still
-            item = replace(item, item=None) if w.hides_item else item
-            by = names.get(w.request.asked_by)
+            case, workflow = w.steps.step.case, w.steps.workflow
+            start = starts.get((case.release_version, case.flow))
+            hidden = w.hidden | cases.hidden_start_fields(start, w.me.levels)
+            if tasks.for_each_field(workflow, w.request.task_key) in hidden:
+                item = replace(item, item=None)
+            told = w.kind == "asked" or await w.steps.names_to(w.me, hidden)
+            by = names.get(w.request.asked_by) if told else None
             request = replace(w.request, answer_by=step.answer_by())
             ending = await step.ending()
             # asked before a new release made the step due on a date they may not see
             dated = step.sla.due if step.sla and isinstance(step.sla.due, DueField) else None
-            if dated is not None and step.agreed is None and dated.field in w.hidden:
+            if dated is not None and step.agreed is None and dated.field in hidden:
                 item, ending = replace(item, due=None), None
             out.append(Item(w.kind, item, w.mine, ending, step.does, request, by))
     return out

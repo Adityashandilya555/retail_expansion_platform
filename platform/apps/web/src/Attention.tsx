@@ -5,7 +5,7 @@
 import { Anchor, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { PlainInput } from "@zm/blocks";
+import { PlainInput, Replaced, type Overwrite } from "@zm/blocks";
 import { DataTable, notifyError, notifyInfo, PageHeader, timeText } from "@zm/ui";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -26,7 +26,7 @@ const POLL_MS = 10_000;
 // issue 446: a step the engine took whose details failed to save; Retry saves them again
 // issue 756: a step the engine refused when someone sent it: nothing to retry, they send it again
 // issue 546: a stage (issue 548: or a step) waiting for a step or stage that failed
-const what = (i: Item) => (i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.kind === "refused" ? `${i.step} couldn't be sent` : i.kind === "unheard" ? `${i.step}: its case ended, but this one can't go on` : i.step ? `${i.step} didn't finish` : "Couldn't start");
+const what = (i: Item) => (i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.kind === "refused" ? `${i.step} couldn't be sent` : i.kind === "replaced" ? `${i.overwrite?.label}: one answer replaced another` : i.kind === "unheard" ? `${i.step}: its case ended, but this one can't go on` : i.step ? `${i.step} didn't finish` : "Couldn't start");
 
 function Retry({ item }: { item: Item }) {
   const queries = useQueryClient();
@@ -76,6 +76,22 @@ function StartAnyway({ item }: { item: Item }) {
       Start anyway
     </Button>
   );
+}
+
+/** Issue 644: nothing is stuck; two people answered at once, and a rule goes by the answer. Corrected on the case's page. */
+function AnswerReplaced({ item, o }: { item: Item; o: Overwrite }) {
+  const queries = useQueryClient();
+  const accept = async () => {
+    try {
+      const { error, response } = await api.POST("/app/cases/{code}/overwrites/{review}/accept", { params: { path: { code: item.case_code, review: o.id } }, body: { seen: o.seen } });
+      if (response.ok) notifyInfo("Accepted", `${o.label} of ${item.case_code} stays as it is.`);
+      else notifyError(error?.detail ?? "Couldn't accept it.");
+      await queries.invalidateQueries({ queryKey: KEY });
+    } catch {
+      notifyError("Couldn't accept it."); // the network
+    }
+  };
+  return <Replaced o={o} accept={accept} more={<Anchor component={Link} to={`/app/cases/${item.case_code}`} size="sm">Correct it on the case</Anchor>} />;
 }
 
 /** Do a connector's step instead of it: the values it would have filled, saved as the admin's own submission. */
@@ -156,7 +172,7 @@ export function Attention() {
   const extended = useQuery({ queryKey: [...KEY, "more-time"], queryFn: () => must(api.GET("/app/admin/attention/more-time")) });
   return (
     <Stack gap="lg">
-      <PageHeader title="Needs attention" description="What waits for you, then cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, the longest wait first." />
+      <PageHeader title="Needs attention" description="What waits for you, then cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, and answers one person replaced for another, the longest wait first." />
       <MyAttentionList />
       {extended.data && extended.data.open + extended.data.month > 0 && (
         <Text size="sm" c="dimmed">
@@ -188,9 +204,13 @@ export function Attention() {
             render: (i) => (
               <>
                 {what(i)}
-                <Text size="sm" c="dimmed">
-                  {i.message ?? "If a retry doesn't help, the platform team can see why."}
-                </Text>
+                {i.overwrite ? (
+                  <AnswerReplaced item={i} o={i.overwrite} />
+                ) : (
+                  <Text size="sm" c="dimmed">
+                    {i.message ?? "If a retry doesn't help, the platform team can see why."}
+                  </Text>
+                )}
               </>
             ),
           },
@@ -200,7 +220,7 @@ export function Attention() {
             header: "Action",
             render: (i) => (
               <Group gap="xs" wrap="nowrap">
-                {i.start ? <StartAnyway item={i} /> : i.kind !== "refused" && i.kind !== "unheard" && <Retry item={i} />}
+                {i.start ? <StartAnyway item={i} /> : i.kind !== "refused" && i.kind !== "unheard" && i.kind !== "replaced" && <Retry item={i} />}
                 {i.by_hand && <ByHand item={i} fields={i.by_hand} />}
               </Group>
             ),

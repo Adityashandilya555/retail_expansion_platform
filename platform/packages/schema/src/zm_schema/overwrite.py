@@ -23,10 +23,12 @@ where a value is replaced without anyone being asked and a rule reads it; the re
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from zm_schema import formula
 from zm_schema.at_once import Step, _early, _Pairs
 from zm_schema.errors import join
 from zm_schema.models import (
@@ -123,6 +125,20 @@ class _Finder(_Pairs):
 
     # --- the rules that read
 
+    def behind(self, fields: Iterable[str]) -> frozenset[str]:
+        """`fields`, and what the formulas of those computed are worked out from."""
+        found: set[str] = set()
+        ahead = list(fields)
+        while ahead:
+            if (key := ahead.pop()) in found:
+                continue
+            found.add(key)
+            f = self.doc.fields.get(key)
+            if f is not None and f.type == "computed" and f.formula:
+                with suppress(formula.FormulaError):
+                    ahead += set[str]().union(*formula.references(formula.parse(f.formula)))
+        return frozenset(found)
+
     def rules_of(self, item: Any) -> Iterator[tuple[set[str], str]]:
         if isinstance(item, Task):
             name = _quoted(item.name)
@@ -149,12 +165,12 @@ class _Finder(_Pairs):
         for s in entries:
             if s.run_if is not None:
                 words = f"the condition of stage {_quoted(getattr(s, 'name', s.key))}"
-                found.append(_Reader(s.key, None, frozenset(_condition_fields(s.run_if)), words))
+                found.append(_Reader(s.key, None, self.behind(_condition_fields(s.run_if)), words))
             if not isinstance(s, Stage):
                 continue
             for step in steps[s.key]:
                 for fields, words in self.rules_of(step[0]):
-                    found.append(_Reader(s.key, step, frozenset(fields), words))
+                    found.append(_Reader(s.key, step, self.behind(fields), words))
         return found
 
     # --- the kinds
@@ -178,7 +194,7 @@ class _Finder(_Pairs):
         self.looped |= {path for _, path, _ in every if path.startswith(loops)}
         readers = self.readers(entries, steps)
         watched = [
-            (_condition_fields(w.when), f"the watch {_quoted(w.key)}")
+            (self.behind(_condition_fields(w.when)), f"the watch {_quoted(w.key)}")
             for s in entries if isinstance(s, Stage) for w in s.watch
         ]  # fmt: skip
         for fields, words in [*((r.fields, r.words) for r in readers), *watched]:
@@ -336,7 +352,7 @@ def _finder(doc: WorkflowV1, flow: Flow, p: str) -> _Finder:
         *((_condition_fields(x.when), f"the start rule {_quoted(x.label)}")
           for x in flow.start_rules if x.when is not None),
     ):  # fmt: skip
-        for field in fields:
+        for field in finder.behind(fields):
             finder.reads.setdefault(field, []).append(words)
     return finder
 

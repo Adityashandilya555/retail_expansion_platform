@@ -700,3 +700,21 @@ def test_set_owner_changes_only_the_owner(op: OperatonClient) -> None:
     run(op.set_owner("t1", "chitra"))
     sent = body(put)
     assert sent["owner"] == "chitra" and sent["assignee"] == "chitra" and sent["name"] == "Check"
+
+
+@respx.mock
+def test_a_read_that_met_a_write_is_asked_again_and_a_write_never(op: OperatonClient) -> None:
+    both = {"type": "OptimisticLockingException", "message": "ENGINE-03005 updated concurrently"}
+    url = f"{BASE}/process-instance/p1/variables"
+    read = respx.get(url).mock(
+        side_effect=[httpx.Response(500, json=both), httpx.Response(200, json={"a": {"value": 1}})]
+    )
+    assert run(op.values("p1")) == {"a": 1} and read.call_count == 2
+    read.mock(return_value=httpx.Response(500, json=both))
+    with pytest.raises(OperatonError):
+        run(op.values("p1"))
+    assert read.call_count == 2 + 4
+    write = respx.post(url).respond(500, json=both)
+    with pytest.raises(OperatonError):
+        run(op.set_variables("p1", {"a": 2}))
+    assert write.call_count == 1

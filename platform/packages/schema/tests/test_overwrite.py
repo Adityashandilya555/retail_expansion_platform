@@ -233,3 +233,20 @@ def test_the_end_of_a_loop_and_a_start_rule_read_too() -> None:
 def test_the_rules_that_read_a_field_are_named_once() -> None:
     wf = WorkflowV1.model_validate(build([A], [AFTER, AFTER | {"id": "e"}]))
     assert rules_reading(wf, wf.flows[0]) == {"amount": ["the skip rule of 'C'"]}
+
+
+def test_a_rule_on_a_formula_reads_what_it_is_worked_out_from() -> None:
+    computed = {"type": "computed", "label": "x"}
+    fields = {
+        "yearly": computed | {"formula": "amount * 12"},
+        "both": computed | {"formula": "yearly + size"},
+    }
+    after = step("c", "note", skip_if={"field": "both", "op": "gt", "value": 5})
+    doc = build([lanes(A, B)], [after], **fields)
+    rows = doc["forms"]["amount"]["sections"][0]["rows"]
+    rows += [[{"field": "yearly"}], [{"field": "both"}]]
+    it = one(doc)
+    assert (it.kind, it.field) == ("at_once", "amount") and "skip rule of 'c'" in it.message.lower()
+    model = WorkflowV1.model_validate(doc)
+    reads = rules_reading(model, model.flows[0])
+    assert set(reads) == {"both", "yearly", "amount", "size"}

@@ -2622,7 +2622,8 @@ async def newest(conn: AsyncConnection, case_id: UUID, fields: list[str]) -> lis
         return []
     rows = await conn.execute(
         text(
-            "select distinct on (v.field) v.field, v.id, v.value, v.at, u.name as by_name"
+            "select distinct on (v.field) v.field, v.id, v.value, v.at, u.name as by_name,"
+            " s.submitted_by as by_user, s.form_key as by_form, s.created_at as sent_at"
             " from app.case_values v"
             " left join app.submissions s on s.id = v.submission_id"
             " left join app.value_corrections c on c.id = v.correction_id"
@@ -2636,15 +2637,24 @@ async def newest(conn: AsyncConnection, case_id: UUID, fields: list[str]) -> lis
 
 
 async def refuse_if_replacing(
-    conn: AsyncConnection, view: "TaskView", values: Mapping[str, Any], seen: Mapping[str, int]
-) -> None:
+    conn: AsyncConnection,
+    view: "TaskView",
+    values: Mapping[str, Any],
+    seen: Mapping[str, int],
+    why: str | None = None,
+) -> list[Any]:
     """In the transaction that records a submission, whose form was opened with the values `seen`
     (field → row): 409 `value_changed` when it would replace a newer one, both told. It holds the
     case, so of two steps submitted at once the later sees the other's values; while those are
     on their way (the engine has the step), 409 as `refuse_if_unsaved`. Of a field hidden from the
-    user it says no more than that something was saved."""
+    user it says no more than that something was saved.
+
+    Issue 644: where a rule reads what another person saved while this step was open, they also say
+    `why`: 409 likewise, `needs_reason`, also when it was seen. Returns the rows `why` is about."""
+    from zm_api import overwrite_reviews  # it reads this module
+
     if not (mine := {k: values[k] for k in guarded_fields(view) if k in values}):
-        return
+        return []
     await hold_unarchived(conn, view.case.id)
     under_way = await conn.execute(
         text(
@@ -2665,8 +2675,11 @@ async def refuse_if_replacing(
         and r.value != mine[r.field]
         and not (r.value in _BLANK and mine[r.field] in _BLANK)
     ]
-    if not newer:
-        return
+    argued = overwrite_reviews.argued(view, rows, mine)
+    if not newer and (not argued or why):
+        return argued
+    unsaid = {r.field for r in argued}
+    newer = [r for r in rows if r in newer or r.field in unsaid]
     newer = [r for r in newer if r.field not in view.hidden]
     if not newer:
         raise Conflict(CHANGED_UNSEEN)
@@ -2687,6 +2700,7 @@ async def refuse_if_replacing(
                 by_name=r.by_name,
                 at=r.at,
                 seen=r.id,
+                needs_reason=r.field in unsaid,
             )
             for r in newer
         ],
@@ -2900,7 +2914,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field). Within `reassign.moving`, so nobody who read the case
     before writes over them."""
-    from zm_api import handovers, notifications  # they read this module
+    from zm_api import handovers, notifications, overwrite_reviews  # they read this module
 
     decision = await _decision(ctx, submission_id)
     async with ctx.db.begin() as conn:
@@ -2926,6 +2940,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
             )
             await handovers.settled(conn, sub.operaton_task_id)  # issue 506: it took this one
             await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
+            await overwrite_reviews.tell(conn, sub.id)  # issue 644
             if decision is not None:
                 await notifications.record_commit(
                     conn,
@@ -3190,12 +3205,14 @@ async def submit(
     idempotency_key: str,
     draft_version: int | None = None,
     seen: Mapping[str, int] | None = None,
+    replace_reason: str | None = None,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
     (`completed`), write the values (`committed`). The same key again returns the first result.
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
-    when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`)."""
+    when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`),
+    and `replace_reason` why it replaces another person's answer a rule reads (issue 644)."""
     from zm_api import approval_requests  # it reads this module
 
     if approval_requests.is_one(task_id):  # issue 844: a missing approval
@@ -3209,6 +3226,7 @@ async def submit(
             clash_reason=clash_reason,
             idempotency_key=idempotency_key,
             seen=seen,
+            replace_reason=replace_reason,
         )
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
@@ -3241,6 +3259,7 @@ async def submit(
             idempotency_key=idempotency_key,
             draft_version=draft_version,
             seen=seen,
+            replace_reason=replace_reason,
         )
         # issue 844: it may be before a stage now that waited for an approval it has since
         await missing_approvals.after(ctx, view.case, held)
@@ -3261,11 +3280,12 @@ async def _submit(
     idempotency_key: str,
     draft_version: int | None,
     seen: Mapping[str, int] | None,
+    replace_reason: str | None = None,
 ) -> Submission:
     """`submit` within `reassign.moving`; `ctx` is `handovers.on` its connection `held`: nothing
     here waits for another one, and no transaction is open while the engine is called."""
     # they read this module
-    from zm_api import handovers, missing_details, rework, step_drafts
+    from zm_api import handovers, missing_details, overwrite_reviews, rework, step_drafts
 
     task_id = view.task["id"]
     async with ctx.db.connect() as conn:
@@ -3290,8 +3310,7 @@ async def _submit(
 
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
-            if seen is not None:
-                await refuse_if_replacing(conn, view, merged, seen)
+            replaced = await overwrite_reviews.check(conn, view, merged, seen, replace_reason)
             await _hold(conn, uploads)
             if draft_version is not None:
                 await step_drafts.refuse_if_changed(conn, task_id, draft_version)
@@ -3329,6 +3348,7 @@ async def _submit(
             await uniques.claim(conn, view.case.id, merged, waits=True)
             if accepting and clash_reason is not None:
                 await uniques.accept(conn, accepting, user_id, clash_reason, row["id"])
+            await replaced.saved(conn, row["id"])
     except IntegrityError:
         async with ctx.db.connect() as conn:
             prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
