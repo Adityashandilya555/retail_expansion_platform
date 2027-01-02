@@ -1,6 +1,7 @@
 // The owner's "Move to vN" panel (issue 434, spec section 5): one release change moves the running sites of every older
 // release. The preview (it asks Operaton) sorts each site by the choices: per changed rule leave the sites on their
 // release, move them keeping what was decided, or move them and redo the stage; the owner may also choose per site.
+// Sites that miss an approval the new release added are asked for just that one unless someone says otherwise (issue 844).
 // "Start moving" opens the change and the worker carries it out, pass after pass; an open change shows its progress,
 // and its choices stay editable (an edit that moves more sites is confirmed again).
 import { Button, Group, Menu, Modal, Paper, SegmentedControl, Stack, Text, Title } from "@mantine/core";
@@ -35,6 +36,7 @@ export const CHANGED: Record<RecheckOut["kind"], string> = {
 /** The outcome strip, in its order: the label of a count, a site's outcome, its tone. */
 export const OUTCOMES: { key: Outcome; count: string; site: string; tone: StatusTone }[] = [
   { key: "moves", count: "moves", site: "Moves", tone: "done" },
+  { key: "moves_asking", count: "moves, asked for an approval", site: "Moves, asked for an approval", tone: "done" },
   { key: "moves_keeping", count: "moves, keeping decisions", site: "Moves, keeping decisions", tone: "done" },
   { key: "moves_reopening", count: "moves, redoing a stage", site: "Moves, redoing a stage", tone: "done" },
   { key: "stays", count: "stays", site: "Stays", tone: "queued" },
@@ -48,7 +50,14 @@ const CHOICES: { value: Choice; label: string }[] = [
   { value: "keep", label: "Move, keep what was decided" },
   { value: "reopen", label: "Move, then redo the stage" },
 ];
-const SITE_CHOICES: Record<Choice, string> = { leave: "Leave", keep: "Keep", reopen: "Redo" };
+/** For an approval the sites miss. */
+const ASKING: typeof CHOICES = [
+  { value: "ask", label: "Move, ask for it" },
+  { value: "keep", label: "Move, only from now on" },
+  { value: "leave", label: "Leave on old release" },
+  { value: "reopen", label: "Move, then redo the stage" },
+];
+const SITE_CHOICES: Record<Choice, string> = { leave: "Leave", ask: "Ask", keep: "Keep", reopen: "Redo" };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -61,7 +70,7 @@ export function headline(o: Pick<OverviewOut, "to_version" | "older">, nouns: Ca
 }
 
 /** How many sites a preview moves now. */
-export const moving = (p: PreviewOut): number => (p.counts.moves ?? 0) + (p.counts.moves_keeping ?? 0) + (p.counts.moves_reopening ?? 0);
+export const moving = (p: PreviewOut): number => (["moves", "moves_asking", "moves_keeping", "moves_reopening"] as const).reduce((n, o) => n + (p.counts[o] ?? 0), 0);
 
 /** The open change's progress: "12 moved · 2 moving · 3 move later". */
 export const progress = (c: ChangeOut): string => `${c.moved} moved · ${c.moving} moving · ${c.counts.later ?? 0} move later`;
@@ -98,7 +107,8 @@ function RuleCard({
   onChoose: (c: Choice) => void;
   nouns: CaseNouns;
 }) {
-  const title = `${CHANGED[group.kind as RecheckOut["kind"]] ?? "Rule changed"}: ${group.rule_name} in ${group.stage_name}`;
+  const kind = group.can_ask ? "Approval missing" : (CHANGED[group.kind as RecheckOut["kind"]] ?? "Rule changed");
+  const title = `${kind}: ${group.rule_name} in ${group.stage_name}`;
   return (
     <Paper withBorder p="sm" role="group" aria-label={title}>
       <Stack gap={4}>
@@ -118,9 +128,14 @@ function RuleCard({
           value={choice}
           disabled={disabled}
           onChange={(v) => onChoose(v as Choice)}
-          data={CHOICES.map((c) => ({ ...c, disabled: c.value === "reopen" && !group.can_reopen }))}
+          data={(group.can_ask ? ASKING : CHOICES).map((c) => ({ ...c, disabled: c.value === "reopen" && !group.can_reopen }))}
           fullWidth
         />
+        {group.imported && (
+          <Text size="xs" c="dimmed">
+            {`These ${nouns.many} did the step before they were imported, so they aren't asked unless you say so.`}
+          </Text>
+        )}
         {!group.can_reopen && (
           <Text size="xs" c="dimmed">
             {`The stage can't be redone: the new rule skips it for every one of these ${nouns.many}.`}
@@ -136,7 +151,7 @@ function RuleCard({
   );
 }
 
-function SiteMenu({ site, disabled, onChoose }: { site: SiteOut; disabled: boolean; onChoose: (c: Choice | "rule") => void }) {
+function SiteMenu({ site, canAsk, disabled, onChoose }: { site: SiteOut; canAsk: boolean; disabled: boolean; onChoose: (c: Choice | "rule") => void }) {
   return (
     <Menu position="bottom-end">
       <Menu.Target>
@@ -146,6 +161,7 @@ function SiteMenu({ site, disabled, onChoose }: { site: SiteOut; disabled: boole
       </Menu.Target>
       <Menu.Dropdown>
         <Menu.Item onClick={() => onChoose("rule")}>Follow the rule</Menu.Item>
+        {canAsk && <Menu.Item onClick={() => onChoose("ask")}>Ask</Menu.Item>}
         <Menu.Item onClick={() => onChoose("leave")}>Leave</Menu.Item>
         <Menu.Item onClick={() => onChoose("keep")}>Keep</Menu.Item>
         <Menu.Item onClick={() => onChoose("reopen")} disabled={site.keep_only}>
@@ -334,13 +350,13 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
                 Changed rules
               </Title>
               <Text size="sm">
-                These sites passed a rule the new release decides differently. By default they stay on their release.
+                {`These ${nouns.many} passed a rule the new release decides differently. By default the ones that miss an approval it added are asked for it, and the others stay on their release.`}
               </Text>
               {p.groups.map((g) => (
                 <RuleCard
                   key={g.key}
                   group={g}
-                  choice={changed[g.key] ?? "leave"}
+                  choice={changed[g.key] ?? g.choice}
                   disabled={sending}
                   onChoose={(c) => chooseGroup(g.key, c)}
                   nouns={nouns}
@@ -423,7 +439,7 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
                 {
                   key: "choice",
                   header: "Choice",
-                  render: (s) => (s.groups.length > 0 ? <SiteMenu site={{ ...s, own: sites[s.code] ?? null }} disabled={sending} onChoose={(c) => chooseSite(s.code, c)} /> : "—"),
+                  render: (s) => (s.groups.length > 0 ? <SiteMenu site={{ ...s, own: sites[s.code] ?? null }} canAsk={p.groups.some((g) => g.can_ask && s.groups.includes(g.key))} disabled={sending} onChoose={(c) => chooseSite(s.code, c)} /> : "—"),
                 },
                 { key: "repair", header: "Repair", render: (s) => (s.outcome === "fix" ? <RepairSite clientId={clientId} code={s.code} /> : "—") },
               ]}

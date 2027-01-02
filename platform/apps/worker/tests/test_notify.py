@@ -14,7 +14,19 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import attention, cases, missing_details, pauses, reassign, releases, tasks, unreachable
+from zm_api import (
+    approval_requests,
+    attention,
+    cases,
+    missing_approvals,
+    missing_details,
+    notifications,
+    pauses,
+    reassign,
+    releases,
+    tasks,
+    unreachable,
+)
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -139,6 +151,10 @@ class Db:
             return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
         if "from app.releases where version" in sql:
             return iter([R(version=1, workflow=self.workflow)])
+        if "string_to_array(r.to_group" in sql:  # given to several people (issue 712)
+            start = f"task_assigned:{p['t']}:several:"
+            hit = [e for e in self.events if e["dedupe"].startswith(start)]
+            return R(first=lambda: hit[0] if hit else None)
         if "select count(*) from app.events" in sql:
             who = [
                 (e["task_id"], e["payload"].get("group"), e["payload"].get("user"))
@@ -875,6 +891,16 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
             "Contract: its case ended, but this one can't go on",
         ),
         ({"kind": "waiting", "stage": "Fit-out"}, "Fit-out waits for someone to start it"),
+        *(
+            ({"kind": "approval", "cause": cause, "step": "Check: L3 approval"}, title)
+            for cause, title in {
+                "to_choose": "Choose whom to ask: Check: L3 approval",
+                "refused": "Check: L3 approval was refused",
+                "nobody": "Nobody asked can decide it: Check: L3 approval",
+                "late": "Still waiting: Check: L3 approval",
+                "stuck": "Check: L3 approval can't be asked",
+            }.items()
+        ),
     ],
 )
 def test_a_stuck_case_reaches_the_client_admins_in_the_bell_and_by_mail(
@@ -908,6 +934,23 @@ def test_missing_details_reach_the_people_asked_and_open_the_request() -> None:
     assert {n["link"] for n in db.notifications} == {"/app/missing-details/r1"}
 
 
+def test_a_missing_approval_reaches_the_people_asked_and_opens_it() -> None:
+    """Issue 844: as missing details, and the request opens as a step does."""
+    db = Db()
+    payload = {"id": "r1", "name": "Check: L3 approval", "groups": ["bd__L1"], "users": [CFO]}
+    seed(db, missing_approvals.OPENED, payload=payload)
+    cycle(db, Engine())
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == sorted(
+        [(EXEC, "email"), (EXEC, "in_app"), (CFO, "email"), (CFO, "in_app")]
+    )
+    code = db.cases[0]["code"]
+    assert {n["title"] for n in db.notifications} == {
+        f"Approval missing: Check: L3 approval ({code})"
+    }
+    link = f"/app/cases/{code}?tab=tasks&task={approval_requests.PREFIX}r1"
+    assert {n["link"] for n in db.notifications} == {link}
+
+
 def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
     """#553: the step changed hands while a colleague was asked about it: they hear it in app,
     whatever the flow's rules, and nobody else does."""
@@ -916,6 +959,16 @@ def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
     cycle(db, Engine())
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     assert all("No longer needed" in n["title"] for n in db.notifications)
+
+
+def test_who_gave_a_step_nobody_took_is_told_and_nobody_else() -> None:
+    """Issue 712: whatever the flow's rules."""
+    db = Db()
+    seed(db, notifications.NOT_TAKEN, payload={"user": CFO, "name": "Costing"})
+    cycle(db, Engine())
+    told = {(n["user"], n["channel"]) for n in db.notifications}
+    assert told == {(CFO, "in_app"), (CFO, "email")}
+    assert all(n["title"].startswith("Nobody has taken Costing (") for n in db.notifications)
 
 
 # --- issue 500: whoever a take, release, reassign or question happened to ------------------------
@@ -1348,6 +1401,28 @@ def test_a_notice_counted_from_the_opening_leaves_out_the_time_held(
     monkeypatch.setattr(pauses, "of_cases", of_cases)
     cycle(db, engine)
     assert sum("Deadline" in n["title"] for n in db.notifications) == told
+
+
+@pytest.mark.parametrize("taken_by", [None, EXEC], ids=["free", "taken"])
+@pytest.mark.parametrize("several", [True, False])
+def test_a_new_step_given_to_several_before_the_pass_tells_them_once(
+    several: bool, taken_by: str | None
+) -> None:
+    """Issue 712: the poll's own event for the step then has nobody left to tell, also when one of
+    them has taken it already."""
+    db, engine = Db(), Engine()
+    engine.tasks = [hist_task(assignee=taken_by, startTime=stamp(NOW - timedelta(seconds=30)))]
+    engine.open = {"t1": {"id": "t1", "assignee": taken_by}}
+
+    async def links(_: str) -> list[dict[str, Any]]:
+        return [{"type": "candidate", "groupId": "bd__L1"}]
+
+    engine.identity_links = links  # type: ignore[method-assign]
+    if several:
+        seed(db, "task_assigned", payload={"users": [EXEC]}, dedupe="task_assigned:t1:several:1")
+    cycle(db, engine)
+    assert "task_assigned:t1" in {e["dedupe"] for e in db.events}
+    assert [n["user"] for n in db.notifications] == [EXEC]
 
 
 def test_a_missed_notice_of_an_unheld_step_reaches_its_group() -> None:

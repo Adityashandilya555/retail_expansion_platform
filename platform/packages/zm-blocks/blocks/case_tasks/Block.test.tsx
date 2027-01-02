@@ -78,7 +78,7 @@ test("a task opens from the list and its id goes into the URL", async () => {
   // the form's document slot then lists the case's versions of its field
   await waitFor(() =>
     expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual(
-      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/tasks/t-dd", "/app/tasks/taken"].sort(),
+      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/cases/MX-0001/missing-approvals", "/app/tasks/t-dd", "/app/tasks/taken"].sort(),
     ),
   );
 });
@@ -286,13 +286,12 @@ test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can'
     },
   });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign Site recce" });
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
   expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
   await user.click(within(dialog).getByRole("combobox", { name: /Who takes it \(Design\)/ }));
-  expect(screen.queryByRole("option", { name: /Asha Rao/ })).toBeNull(); // not who has it now
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi" }));
   expect(await screen.findByText("Site recce is now Ravi Kumar's.")).toBeDefined();
 });
@@ -313,8 +312,8 @@ test("the dialog names a deactivated holder, and says when the later steps stay"
     },
   });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Reassign FC actuals" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign FC actuals" });
+  await user.click(await screen.findByRole("button", { name: "Give to someone: FC actuals" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: FC actuals" });
   expect(await within(dialog).findByText("Now with Former Exec.")).toBeDefined();
   expect(within(dialog).getByText(/Later steps stay with whoever/)).toBeDefined();
 });
@@ -351,7 +350,7 @@ test("Reassign says when the other steps can't be listed, and lists them on Retr
   let up = false;
   drawPicking(() => ({}), () => (up ? TEAM : problem(500)));
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
   expect(await screen.findByText("Couldn't load your other steps.")).toBeDefined();
   up = true;
   await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -361,7 +360,7 @@ test("Reassign says when the other steps can't be listed, and lists them on Retr
 test("Reassign stops at 50 steps, the most one request moves", async () => {
   const many = Array.from({ length: 50 }, (_, i) => ({ ...asha, id: `t-${i}`, name: `Step ${i}`, case_code: "MX-0003" }));
   drawPicking(() => ({}), () => many);
-  await userEvent.setup().click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
   const boxes = (await screen.findAllByRole("checkbox", { name: /^Step / })) as HTMLInputElement[];
   for (const b of boxes.slice(0, 49)) fireEvent.click(b);
   expect(screen.getByText("50 at most at once")).toBeDefined();
@@ -369,8 +368,8 @@ test("Reassign stops at 50 steps, the most one request moves", async () => {
 });
 
 async function pickRavi(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign Site recce" });
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
   await within(dialog).findByText("Now with Asha Rao.");
   await within(dialog).findByRole("checkbox", { name: /2D layout/ });
   await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
@@ -395,7 +394,7 @@ test("issue 499: the dialog lists the steps I may move, with only the opened one
     ["Also give them the later steps from this person field", false],
   ]);
   await expectNoAxeViolations();
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi" }));
 });
 
@@ -411,7 +410,7 @@ test("issue 499: ticked steps of two cases and the later ones go in one request,
   await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
   await user.click(within(dialog).getByRole("checkbox", { name: /MX-0002/ }));
   await user.click(within(dialog).getByRole("checkbox", { name: /later steps/ }));
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi", later_steps: true, task_ids: ["t-2d", "t-x"] }));
   expect(await screen.findByText("2 steps are now Ravi Kumar's.")).toBeDefined();
   expect(await screen.findByText("Not moved: Site recce on MX-0002 (It isn't open any more)")).toBeDefined();
@@ -423,7 +422,7 @@ test("issue 499: a refusal names the step that can't move, and the dialog stays"
   const user = userEvent.setup();
   const dialog = await pickRavi(user);
   await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   expect(await screen.findByText(detail)).toBeDefined();
   expect(within(dialog).getByRole<HTMLInputElement>("checkbox", { name: /2D layout/ }).checked).toBe(true);
 });
@@ -442,9 +441,9 @@ test("issue 499: a ticked step finished meanwhile is left out of the next try", 
   const dialog = await pickRavi(user);
   await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
   await user.click(within(dialog).getByRole("checkbox", { name: /MX-0002/ }));
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(within(dialog).queryByRole("checkbox", { name: /2D layout/ })).toBeNull());
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toHaveLength(2));
   expect(sent).toEqual([
     { user_id: "u-ravi", task_ids: ["t-2d", "t-x"] },
@@ -587,6 +586,19 @@ test("a step held by someone else reads With <name>, with no actions", async () 
     },
   });
   expect(await screen.findByText("With Asha Rao")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+});
+
+test("issue 712: a step held by someone I may not know says only that", async () => {
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: "u-a", can_act: false, can_reassign: false, can_escalate: false }] }),
+      "GET /app/tasks/t-dd": () => dd({ editable: false }, { held: true }),
+    },
+  });
+  expect(await screen.findByText("Someone has this step")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
 });
@@ -863,6 +875,181 @@ test("a question that ended without an answer doesn't read as answered", async (
   expect(screen.queryByText(/Bob Rao/)).toBeNull();
 });
 
+test("issue 712: a step goes to several people, who are away or not, and never with the later steps", async () => {
+  let sent: unknown;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "design", assignee: "u-ravi", can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": () => [],
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: ["Meera", "Dev", "Asha"].map((name) => ({ id: name.toLowerCase(), name, email: `${name}@x.demo` })),
+        holder_name: "Ravi Kumar",
+        moves_field: true,
+        away: { dev: "2027-01-03" },
+      }),
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent = await r.json();
+        return { task_id: "t-r", assignee: null, assignee_name: null, offered_to: ["Meera", "Dev"], moved: ["t-r"], not_moved: [] };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await user.click(await within(dialog).findByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Meera/ }));
+  const later = within(dialog).getByRole<HTMLInputElement>("checkbox", { name: /later steps/ });
+  await user.click(later);
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Dev.*away until 3\sJan/ }));
+  expect([later.checked, later.disabled]).toEqual([false, true]); // the field holds one person
+  await expectNoAxeViolations();
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await waitFor(() => expect(sent).toEqual({ user_ids: ["meera", "dev"] }));
+  expect(await screen.findByText("Site recce is for Meera or Dev: whoever takes it first has it.")).toBeDefined();
+});
+
+test("issue 712: who has the step can be among several, not alone", async () => {
+  let sent: unknown;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "design", assignee: "ravi", can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": () => [],
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: ["Ravi", "Dev"].map((name) => ({ id: name.toLowerCase(), name, email: `${name}@x.demo` })),
+        holder_name: "Ravi",
+        moves_field: false,
+      }),
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent = await r.json();
+        return { task_id: "t-r", assignee: null, assignee_name: null, offered_to: ["Ravi", "Dev"], moved: ["t-r"], not_moved: [] };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  const pick = async (name: RegExp) => {
+    await user.click(await within(dialog).findByRole("combobox", { name: /Who takes it/ }));
+    await user.click(await screen.findByRole("option", { name }));
+  };
+  const give = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Give" });
+  await pick(/Ravi/);
+  expect(give.disabled).toBe(true);
+  expect(within(dialog).getByText("It is with them already. Pick someone else too.")).toBeDefined();
+  await pick(/Dev/);
+  expect(give.disabled).toBe(false);
+  await user.click(give);
+  await waitFor(() => expect(sent).toEqual({ user_ids: ["ravi", "dev"] }));
+});
+
+test("issue 712: a holder gives only the step they hold, and never to its group", async () => {
+  let asked = 0;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "design", assignee: "u-ravi", can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": () => {
+        asked += 1; // 403 for someone who leads nobody
+        return problem(403);
+      },
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: [{ id: "dev", name: "Dev", email: "dev@x.demo" }],
+        holder_name: "Ravi Kumar",
+        moves_field: false,
+        has_group: false,
+        holding: true,
+      }),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await within(dialog).findByText("Now with Ravi Kumar.");
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Dev/ }));
+  expect(within(dialog).queryByText("Couldn't load your other steps.")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Back to its group" })).toBeNull();
+  expect(asked).toBe(0);
+});
+
+test("issue 712: a holder isn't offered other steps that an earlier dialog loaded", async () => {
+  const step = { stage: "design", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
+  const who = { department: "Design", people: [{ id: "dev", name: "Dev", email: "dev@x.demo" }], holder_name: "Asha Rao", moves_field: false };
+  let sent: unknown;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ ...step, id: "t-o", name: "Sign off" }, { ...step, id: "t-r", name: "Site recce" }] }),
+      "GET /app/team/tasks": () => TEAM,
+      "GET /app/tasks/t-o/assignee/candidates": () => who,
+      "GET /app/tasks/t-r/assignee/candidates": () => ({ ...who, holding: true }),
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent = await r.json();
+        return { task_id: "t-r", assignee: "dev", assignee_name: "Dev", moved: ["t-r"], not_moved: [] };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Sign off" }));
+  await within(await screen.findByRole("dialog")).findByRole("checkbox", { name: /2D layout/ }); // the one they supervise
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await within(dialog).findByText("Now with Asha Rao.");
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Dev/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await waitFor(() => expect(sent).toEqual({ user_id: "dev" }));
+});
+
+test("issue 712: someone who can't take it any more is named and no longer picked", async () => {
+  let left = false;
+  const sent: unknown[] = [];
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "design", assignee: null, can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": () => [],
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: ["Meera", "Dev", "Asha"].filter((name) => !left || name !== "Dev").map((name) => ({ id: name.toLowerCase(), name, email: `${name}@x.demo` })),
+        holder_name: null,
+        offered_to: ["Asha", "Ravi"],
+        moves_field: false,
+      }),
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent.push(await r.json());
+        if (left) return { task_id: "t-r", assignee: null, assignee_name: null, offered_to: ["Asha", "Meera"], moved: ["t-r"], not_moved: [] };
+        left = true;
+        return problem(422, [{ path: "/user_ids/1", message: "They can't do this step" }]);
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await within(dialog).findByText("Given to Asha or Ravi. Nobody has taken it yet.");
+  const pick = async (name: RegExp) => {
+    await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+    await user.click(await screen.findByRole("option", { name }));
+  };
+  await pick(/Meera/);
+  await pick(/Dev/);
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await screen.findByText("Dev: They can't do this step");
+  await pick(/Asha/);
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await waitFor(() => expect(sent[1]).toEqual({ user_ids: ["meera", "asha"] }));
+});
+
 test("reassigning needs the reason the flow asks for, and a group step can go back to its group", async () => {
   const step = { id: "t-g", name: "Check invoice", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
   const sent: unknown[] = [];
@@ -885,8 +1072,8 @@ test("reassigning needs the reason the flow asks for, and a group step can go ba
     },
   });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Reassign Check invoice" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Check invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Check invoice" });
   const group = await within(dialog).findByRole("button", { name: "Back to its group" });
   expect(group.hasAttribute("disabled")).toBe(true); // no reason yet
   await user.type(within(dialog).getByRole("textbox", { name: "Why" }), " Asha is out ");
@@ -928,11 +1115,11 @@ test("an L3 who takes over another L3's open approval can decide it at once, wit
   const user = userEvent.setup();
   expect(await screen.findByText("With Asha Rao")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: `Reassign ${name}` }));
-  const dialog = await screen.findByRole("dialog", { name: `Reassign ${name}` });
+  await user.click(screen.getByRole("button", { name: `Give to someone: ${name}` }));
+  const dialog = await screen.findByRole("dialog", { name: `Give to someone: ${name}` });
   await user.click(await within(dialog).findByRole("combobox", { name: /Who takes it/ }));
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
   expect(screen.queryByText("With Asha Rao")).toBeNull();
   expect((screen.getByLabelText(/Comment/) as HTMLTextAreaElement).value).toBe("Checked with Asha"); // the prefill too
@@ -1053,7 +1240,7 @@ test("issue 463: a step someone else has reads its name, department, holder and 
 test("issue 463: an API from before open_steps still gets the page its tasks", async () => {
   const mine = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: true, can_reassign: true, can_escalate: false };
   drawSteps({}, { open_steps: undefined, tasks: [mine] });
-  expect(await screen.findByRole("button", { name: "Reassign Site recce" })).toBeDefined();
+  expect(await screen.findByRole("button", { name: "Give to someone: Site recce" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Other open steps" })).toBeNull();
 });
 
@@ -1070,7 +1257,7 @@ test("issue 463: open_steps keeps my own department's steps, or only mine", asyn
 test("issue 463: a step I can reassign says who has it there, and isn't listed twice", async () => {
   const paid = { id: "t-pay", name: "Pay the deposit", stage: "legal", assignee: "u-f1", can_act: false, can_reassign: true, can_escalate: false };
   drawSteps({}, { tasks: [paid], open_steps: [{ ...openSteps[1], task: "t-pay" }] });
-  await screen.findByRole("button", { name: "Reassign Pay the deposit" });
+  await screen.findByRole("button", { name: "Give to someone: Pay the deposit" });
   expect(screen.getByText(/^Finn · Due .*30/)).toBeDefined();
   expect(screen.queryByRole("table", { name: "Other open steps" })).toBeNull();
 });
@@ -1200,4 +1387,47 @@ test("issue 718: a step newer than the kept site isn't called done while the sit
   expect(screen.queryByText(GONE)).toBeNull();
   arrive();
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
+});
+
+test("issue 844: a missing approval opens as a step, saying why, with nothing to take and no thread of its own", async () => {
+  const id = "missing:5d1f";
+  const name = "Agreement check: Legal L3 approval";
+  const asked = { id, name, stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false, kind: "missing_approval" as const };
+  let sent: unknown;
+  let tasks = [asked];
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=${id}`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks }),
+      [`GET /app/tasks/${encodeURIComponent(id)}`]: () => ({ ...sampleTask, task: { ...sampleTask.task, id, name, assignee: null, kind: "missing_approval" }, form: { schema: sampleApproval, layout: [] }, show: {}, show_labels: {} }),
+      "GET /app/missing-approvals/5d1f": () => ({
+        id: "5d1f", case_code: "MX-0001", name, step: "check", status: "open", why: "The approval is new", release_version: 5,
+        entries: [], log: [], labels: {}, types: {}, units: {}, waits_before: [], owed: null,
+      }),
+      [`POST /app/tasks/${encodeURIComponent(id)}/submit`]: async (r) => {
+        sent = await r.json();
+        tasks = [];
+        return committed;
+      },
+    },
+  });
+  expect(await screen.findByText("The approval is new. Release v5 asks for it.")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
+  expect(screen.queryByText("Task comments")).toBeNull();
+  expect(screen.queryByText(/^Take this step/)).toBeNull();
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(sent).toMatchObject({ values: { qsr_licences__appr_legal_L3_outcome: "approve" } }));
+  expect(await screen.findByText("Nothing for you to do on this site")).toBeDefined();
+});
+
+test("issue 844: before sending the step ahead of a stage that waits, its person reads whom it waits for", async () => {
+  const waits = {
+    id: "5d1f", name: "Agreement check: Legal L3 approval", status: "open", asked: ["Legal · L3"], since: "2026-12-30T10:00:00Z",
+    waits_before: [{ stage: "fitout", name: "Fit-out", after: ["legal"] }], waiting: [],
+  };
+  drawPage(tasksPage, {
+    path: open,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => sampleTask, "GET /app/cases/MX-0001/missing-approvals": () => [waits] },
+  });
+  expect(await screen.findByText(/It needs Agreement check: Legal L3 approval\. .*You can send your step\./)).toBeDefined();
 });

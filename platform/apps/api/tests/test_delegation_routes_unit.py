@@ -100,12 +100,26 @@ def test_reassign_takes_a_person_or_the_group_and_a_reason(
     ]
     back = api.post("/app/tasks/t1/assignee", json={"to_group": True, "reason": "x"}, headers=user)
     assert back.json()["assignee"] is None
-    alone = {"reason": "x", "others": [], "later_steps": False}  # issue 499: the safe default
+    alone = {"reason": "x", "others": [], "later_steps": False, "several": []}  # issue 499
     assert seen == [
         (BOB, {"to_group": False, **alone}),
-        (BOB, {"to_group": False, "reason": "x", "others": ["t2"], "later_steps": True}),
+        (
+            BOB,
+            {
+                "to_group": False,
+                "reason": "x",
+                "others": ["t2"],
+                "later_steps": True,
+                "several": [],
+            },
+        ),
         (None, {"to_group": True, **alone}),
     ]
+    for also in ({"user_id": str(BOB)}, {"to_group": True}):  # issue 712: one target only
+        both = {"user_ids": [str(BOB)], "reason": "x", **also}
+        refused = api.post("/app/tasks/t1/assignee", json=both, headers=user)
+        assert refused.status_code == 422, refused.text
+    assert len(seen) == 3
     found = api.get("/app/tasks/t1/assignee/candidates", headers=user).json()
     assert found["reason_required"] is False and found["has_group"] is True
     assert found["people"][0]["name"] == "Bob"

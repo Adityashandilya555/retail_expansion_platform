@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from zm_api import (
+    approval_requests,
     approvals,
     errors,
     handovers,
@@ -942,13 +943,19 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
         offered=frozenset(),
         item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(
-            id=sub.case_id, flow="launch", code="MX-0054", process_instance_id="pi-1"
+            id=sub.case_id,
+            flow="launch",
+            code="MX-0054",
+            process_instance_id="pi-1",
+            started_version=1,
+            release_version=1,
         ),
         release=SimpleNamespace(workflow={"flows": []}, forms={}, version=1, routing_vars={}),
         form={"schema": {}},
         read_only_reason=None,
         editable=True,
         form_key="fin_supervisor",
+        hidden=frozenset(),
         assignee_name=None,
     )
 
@@ -1923,6 +1930,7 @@ def inbox(
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "names_of", names_of)
     monkeypatch.setattr(missing_details, "items", no_requests)
+    monkeypatch.setattr(approval_requests, "items", no_requests)
     return SimpleNamespace(operaton=engine, db=_Db())
 
 

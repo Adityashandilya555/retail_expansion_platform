@@ -318,7 +318,7 @@ async def _deliver(
         if refused or not sent:  # else it may have taken it: the values stay
             await _forget(ctx, case, submission)
             if not refused:
-                await one_value.take_back(ctx, case, engine)
+                await one_value.take_back(ctx, case, engine, values)
         if _down(e):
             raise ServiceUnavailable(ENGINE_DOWN) from None  # the sender (or person) tries again
         if not refused:

@@ -103,14 +103,15 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // says so (`reason`): before, or when it failed, as asked
     if (e.kind === "settled") {
       const moved = `Moved to ${e.label ?? "a new release"}`;
+      if (e.action === "ask") return `${moved}: the approvals it was done without are asked for`; // issue 844
       if (e.action !== "reopen") return `${moved}: its changed decisions kept as they were`;
       if (e.reason === "Reopened") return `${moved}: ${stageName(e.stage)} reopened for its changed decisions`;
       return `${moved}: reopening ${stageName(e.stage)} asked for its changed decisions${e.reason ? ` (${e.reason})` : ""}`;
     }
-    // issue 424: details a newer release required of the moved case, filled in or waived
+    // issue 424: details a newer release required of the moved case, filled in or waived; issue 844: an approval, refused or waived
     if (e.kind === "details")
-      return e.action === "waived"
-        ? `${e.label ?? "Missing details"} waived${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`
+      return e.action === "waived" || e.action === "refused"
+        ? `${e.label ?? "Missing details"} ${e.action}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`
         : `Missing details filled in: ${e.label ?? ""}`;
     if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes

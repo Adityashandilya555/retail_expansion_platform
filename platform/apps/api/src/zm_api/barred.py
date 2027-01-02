@@ -129,7 +129,10 @@ async def refusal(
         return f"{WHY_STEP}. {ASK_ADMIN}", False
     if step is not None and could and could <= out:
         if step.approval.get("if_all_barred") != ALLOW or not (could & kept) - decided:
-            to = _fallback(step.approval)
+            # given to several people, it stays with them (`_kept_from`)
+            free = not task.get("assignee")
+            given = free and await handovers.given_to(ctx, [task["id"]])
+            to = None if given else _fallback(step.approval)
             if to is None or any(x.get("groupId") == to for x in links):
                 then = ASK_ADMIN
             else:
@@ -260,6 +263,8 @@ async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
         for group in groups:
             holders[group].add(uid)
     out = []
+    # issue 712: given to several, who may all be kept from it while others of its group aren't
+    several = await handovers.given_to(ctx, [i for i, t in by_id.items() if not t.get("assignee")])
     for item, case, _ in rows:
         task, workflow = by_id[item.id], workflows[case.release_version]
         key = task["taskDefinitionKey"]
@@ -277,7 +282,7 @@ async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
         offers = (
             [approver(x) for x in step.approval["chain"]] if step else [_performer(workflow, key)]
         )
-        picks = any(PEOPLE & a.keys() for a in offers)
+        picks = item.id in several or any(PEOPLE & a.keys() for a in offers)
         if not picks and holder not in barred and not any(w <= barred for w in holders.values()):
             continue
         links = await ctx.operaton.identity_links(item.id)
@@ -293,7 +298,9 @@ async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
             continue
         offered = tuple(sorted({x["groupId"] for x in links if x.get("groupId")}))
         named = tuple(sorted({x["userId"] for x in links if x.get("userId")}))
-        out.append(Stuck(task, item.name, case, offered, named, _fallback(approval), free))
+        # its supervisor opens it to its group again, so no fallback
+        to = None if item.id in several else _fallback(approval)
+        out.append(Stuck(task, item.name, case, offered, named, to, free))
     return out
 
 
@@ -358,7 +365,10 @@ async def _give_back(ctx: ClientContext, s: Stuck) -> bool:
                         from_user=tasks._person_uuid(reassign._holder(s.task)),
                         kind="unclaim",
                         reason=WHY_BACK,
-                        to_group=",".join(s.groups) or None,
+                        to_group=",".join(
+                            s.groups or [p for p in s.people if p != s.task.get("assignee")]
+                        )
+                        or None,
                     )
             except BaseException:  # theirs again, or no later pass would find it to write this
                 try:

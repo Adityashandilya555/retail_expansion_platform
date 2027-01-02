@@ -11,6 +11,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { must } from "./People";
 import { api } from "./session";
+import { MissingApprovals } from "./MissingApprovals";
 import { MissingDetails } from "./MissingDetails";
 import { ReleaseChange } from "./ReleaseChange";
 import { Unreachable } from "./Unreachable";
@@ -200,6 +201,7 @@ export function Attention() {
       />
       <Unreachable />
       <ReleaseChange />
+      <MissingApprovals />
       <MissingDetails />
     </Stack>
   );

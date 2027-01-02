@@ -371,6 +371,65 @@
         "title": "AppUi",
         "type": "object"
       },
+      "ApprovalAnsweredOut": {
+        "properties": {
+          "case_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why nothing changed for this site; null: it is done.",
+            "title": "Problem"
+          }
+        },
+        "required": [
+          "id",
+          "case_code",
+          "problem"
+        ],
+        "title": "ApprovalAnsweredOut",
+        "type": "object"
+      },
+      "ApprovalIdsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "ApprovalIdsIn",
+        "type": "object"
+      },
       "ApprovalLinkOut": {
         "properties": {
           "at": {
@@ -500,6 +559,42 @@
         "title": "ApprovalOut",
         "type": "object"
       },
+      "ApprovalSaidOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "at",
+          "by_name",
+          "text"
+        ],
+        "title": "ApprovalSaidOut",
+        "type": "object"
+      },
       "ApproveIn": {
         "additionalProperties": false,
         "properties": {
@@ -518,6 +613,187 @@
           }
         },
         "title": "ApproveIn",
+        "type": "object"
+      },
+      "ApproverChoicesOut": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ApproverGroupOut"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/ApproverOut"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups",
+          "people"
+        ],
+        "title": "ApproverChoicesOut",
+        "type": "object"
+      },
+      "ApproverGroupOut": {
+        "description": "A level or a role someone who may decide holds.",
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "people": {
+            "description": "How many of its people may decide for every site chosen.",
+            "title": "People",
+            "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          }
+        },
+        "required": [
+          "label",
+          "people"
+        ],
+        "title": "ApproverGroupOut",
+        "type": "object"
+      },
+      "ApproverIn": {
+        "additionalProperties": false,
+        "description": "One level of a department, a role, or a person.",
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only the department's people of this region.",
+            "title": "Region"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "title": "ApproverIn",
+        "type": "object"
+      },
+      "ApproverOut": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "why_not": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why they can't be asked; null: they can.",
+            "title": "Why Not"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email",
+          "why_not"
+        ],
+        "title": "ApproverOut",
         "type": "object"
       },
       "ArchiveIn": {
@@ -670,6 +946,37 @@
           "reason"
         ],
         "title": "ArchivedState",
+        "type": "object"
+      },
+      "AskApprovalsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApproverIn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: whoever the release asks."
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "AskApprovalsIn",
         "type": "object"
       },
       "AskEmpty": {
@@ -1644,6 +1951,19 @@
       },
       "CandidatesOut": {
         "properties": {
+          "away": {
+            "additionalProperties": {
+              "format": "date",
+              "type": "string"
+            },
+            "default": {},
+            "description": "Whoever of `people` is away today, and their last day.",
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Away",
+            "type": "object"
+          },
           "department": {
             "anyOf": [
               {
@@ -1674,10 +1994,25 @@
             "description": "Who holds the step now, whatever their status; null if nobody does.",
             "title": "Holder Name"
           },
+          "holding": {
+            "default": false,
+            "description": "True: I may give it away only because I hold it, so no other step moves with it.",
+            "title": "Holding",
+            "type": "boolean"
+          },
           "moves_field": {
             "description": "True: I may also change who gets the later steps from its person field (`later_steps`).",
             "title": "Moves Field",
             "type": "boolean"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "The names of the several people it was given to, while nobody has taken it.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
+            "type": "array"
           },
           "people": {
             "description": "By name.",
@@ -1713,6 +2048,82 @@
           "moves_field"
         ],
         "title": "CandidatesOut",
+        "type": "object"
+      },
+      "CaseApprovalOut": {
+        "description": "A missing approval as the case's page and the steps before a stage that waits show it.",
+        "properties": {
+          "asked": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Asked",
+            "type": "array"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who refused or waived it, and why.",
+            "title": "By Name"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "since": {
+            "description": "When it was last asked, refused or waived.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "status": {
+            "description": "As `MissingApprovalOut.status`.",
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "waiting": {
+            "description": "Where the case stands and waits for it now: a stage's name, or \"Finish\".",
+            "items": {
+              "type": "string"
+            },
+            "title": "Waiting",
+            "type": "array"
+          },
+          "waits_before": {
+            "items": {
+              "$ref": "#/components/schemas/StageWaitsOut"
+            },
+            "title": "Waits Before",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "asked",
+          "since",
+          "waits_before",
+          "waiting",
+          "by_name",
+          "text"
+        ],
+        "title": "CaseApprovalOut",
         "type": "object"
       },
       "CaseCodeOut": {
@@ -2428,13 +2839,14 @@
             "additionalProperties": {
               "enum": [
                 "leave",
+                "ask",
                 "keep",
                 "reopen"
               ],
               "type": "string"
             },
             "default": {},
-            "description": "A group not named: `leave`.",
+            "description": "A group not named: `ask` for an approval its sites missed, else `leave`.",
             "maxProperties": 200,
             "propertyNames": {
               "maxLength": 300,
@@ -2465,6 +2877,7 @@
             "additionalProperties": {
               "enum": [
                 "leave",
+                "ask",
                 "keep",
                 "reopen"
               ],
@@ -2583,6 +2996,7 @@
             "additionalProperties": {
               "enum": [
                 "leave",
+                "ask",
                 "keep",
                 "reopen"
               ],
@@ -2621,6 +3035,7 @@
                 {
                   "enum": [
                     "leave",
+                    "ask",
                     "keep",
                     "reopen"
                   ],
@@ -4883,8 +5298,15 @@
             "type": "string"
           },
           "uploaded_by_name": {
-            "title": "Uploaded By Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By Name"
           }
         },
         "required": [
@@ -5441,6 +5863,7 @@
           "choice": {
             "enum": [
               "leave",
+              "ask",
               "keep",
               "reopen"
             ],
@@ -5597,8 +6020,10 @@
                   "reopen",
                   "step",
                   "keep",
+                  "ask",
                   "filled",
                   "waived",
+                  "refused",
                   "later_steps",
                   "handover",
                   "by_rule"
@@ -5609,7 +6034,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.\n`reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`\nwhen the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:\n`by_rule` when someone gave the case back to its flow's rule.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it\nlacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its\n`reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.\n`reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`\nwhen the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:\n`by_rule` when someone gave the case back to its flow's rule.",
             "title": "Action"
           },
           "at": {
@@ -6749,6 +7174,12 @@
       "GroupOut": {
         "description": "One changed rule and the sites whose past decisions it would make differently.",
         "properties": {
+          "can_ask": {
+            "default": false,
+            "description": "An approval its sites missed, which can be asked for once they moved (issue 844).",
+            "title": "Can Ask",
+            "type": "boolean"
+          },
           "can_reopen": {
             "description": "Some site of it can have its stage redone.",
             "title": "Can Reopen",
@@ -6757,11 +7188,18 @@
           "choice": {
             "enum": [
               "leave",
+              "ask",
               "keep",
               "reopen"
             ],
             "title": "Choice",
             "type": "string"
+          },
+          "imported": {
+            "default": false,
+            "description": "Its sites did the step before they were imported.",
+            "title": "Imported",
+            "type": "boolean"
           },
           "key": {
             "title": "Key",
@@ -9062,6 +9500,258 @@
         "title": "MigrationImpactOut",
         "type": "object"
       },
+      "MissedOut": {
+        "description": "One time the step was done without the approval.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item it was done for; null: the step is done once.",
+            "title": "Label"
+          },
+          "need": {
+            "description": "How many approvals it still lacks.",
+            "title": "Need",
+            "type": "integer"
+          },
+          "values": {
+            "additionalProperties": true,
+            "description": "Its answers, read-only, by field; those the reader may see.",
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "label",
+          "need",
+          "by_name",
+          "at",
+          "values"
+        ],
+        "title": "MissedOut",
+        "type": "object"
+      },
+      "MissingApprovalAttention": {
+        "properties": {
+          "cause": {
+            "description": "`nobody`: no active person may decide it; `late`: open more than five working days; `stuck`:\nthe case waits for it, and what it lacks can't be read.",
+            "enum": [
+              "to_choose",
+              "refused",
+              "nobody",
+              "late",
+              "stuck"
+            ],
+            "title": "Cause",
+            "type": "string"
+          },
+          "now": {
+            "description": "The stages the case is in, by name; empty: it only waits.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "request": {
+            "$ref": "#/components/schemas/MissingApprovalOut"
+          },
+          "working_days": {
+            "title": "Working Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request",
+          "cause",
+          "working_days",
+          "now"
+        ],
+        "title": "MissingApprovalAttention",
+        "type": "object"
+      },
+      "MissingApprovalOut": {
+        "properties": {
+          "asked": {
+            "description": "Whom it is asked of, in words; those the release names while nobody was chosen.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Asked",
+            "type": "array"
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Code"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "chosen": {
+            "description": "A client admin chose them, instead of those the release names.",
+            "title": "Chosen",
+            "type": "boolean"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MissedOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "log": {
+            "description": "What was said and done about it, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalSaidOut"
+            },
+            "title": "Log",
+            "type": "array"
+          },
+          "name": {
+            "description": "The step and who approves it, e.g. \"Agreement check: Legal L3 approval\".",
+            "title": "Name",
+            "type": "string"
+          },
+          "owed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The details of the step that are missing too, and of whom they are asked: it can be refused\nmeanwhile, not approved. Null: none, or not read (a list).",
+            "title": "Owed"
+          },
+          "release_version": {
+            "description": "The release that asks for it.",
+            "title": "Release Version",
+            "type": "integer"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "description": "`to_choose`, `open`, `refused`, `paused` (the flow comes to the step again and asks) and\n`watching` (whether it is needed can't be told yet); closed: `approved`, `waived`,\n`not_needed`.",
+            "title": "Status",
+            "type": "string"
+          },
+          "step": {
+            "description": "The approval's step id: what a release added once is one of these for every site.",
+            "title": "Step",
+            "type": "string"
+          },
+          "types": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Types",
+            "type": "object"
+          },
+          "units": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Units",
+            "type": "object"
+          },
+          "waits_before": {
+            "description": "The stages the site can't start without it; it can't end without it either.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Waits Before",
+            "type": "array"
+          },
+          "why": {
+            "description": "Why the site lacks it.",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "case_code",
+          "flow",
+          "stage",
+          "step",
+          "name",
+          "why",
+          "release_version",
+          "status",
+          "asked",
+          "chosen",
+          "waits_before",
+          "since",
+          "entries",
+          "labels",
+          "types",
+          "units",
+          "log"
+        ],
+        "title": "MissingApprovalOut",
+        "type": "object"
+      },
       "MissingDetailsAttention": {
         "properties": {
           "request": {
@@ -9291,6 +9981,7 @@
           "settle": {
             "additionalProperties": {
               "enum": [
+                "ask",
                 "keep",
                 "reopen"
               ],
@@ -10074,10 +10765,11 @@
           },
           "kind": {
             "default": "step",
-            "description": "`missing_details`: not a step but a request with its own page,\n`/app/missing-details/{id}` (issue 718).",
+            "description": "`missing_details`: not a step but a request with its own page,\n`/app/missing-details/{id}` (issue 718). `missing_approval` (issue 844) opens as a task.",
             "enum": [
               "step",
-              "missing_details"
+              "missing_details",
+              "missing_approval"
             ],
             "title": "Kind",
             "type": "string"
@@ -11329,6 +12021,7 @@
             "propertyNames": {
               "enum": [
                 "moves",
+                "moves_asking",
                 "moves_keeping",
                 "moves_reopening",
                 "stays",
@@ -11691,8 +12384,121 @@
         "title": "ProgressOut",
         "type": "object"
       },
+      "PublishAskOut": {
+        "description": "An approval the draft adds to a step that running sites have already done.",
+        "properties": {
+          "approval": {
+            "description": "e.g. \"Agreement check: Legal L3 approval\".",
+            "title": "Approval",
+            "type": "string"
+          },
+          "choice": {
+            "description": "What Publish does when it is told nothing.",
+            "enum": [
+              "leave",
+              "ask",
+              "keep",
+              "reopen"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "imported": {
+            "description": "They did it before they were imported.",
+            "title": "Imported",
+            "type": "boolean"
+          },
+          "key": {
+            "description": "What `PublishIn.changed` names it by.",
+            "title": "Key",
+            "type": "string"
+          },
+          "sites": {
+            "description": "The codes of the running sites past the step.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "approval",
+          "step",
+          "sites",
+          "imported",
+          "choice"
+        ],
+        "title": "PublishAskOut",
+        "type": "object"
+      },
+      "PublishAsksOut": {
+        "properties": {
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/PublishAskOut"
+            },
+            "title": "Asks",
+            "type": "array"
+          },
+          "draft_sha256": {
+            "title": "Draft Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_sha256",
+          "asks"
+        ],
+        "title": "PublishAsksOut",
+        "type": "object"
+      },
       "PublishIn": {
         "properties": {
+          "changed": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "leave",
+                    "ask",
+                    "keep",
+                    "reopen"
+                  ],
+                  "type": "string"
+                },
+                "maxProperties": 200,
+                "propertyNames": {
+                  "maxLength": 300,
+                  "minLength": 1
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `move_running`: what to do with the sites that missed an approval this release adds\n(issue 844), by the `key` `GET \u2026/publish/missing-approvals` gave it. One not named: `ask`, or\n`keep` for sites that did the step before they were imported.",
+            "title": "Changed"
+          },
+          "draft_sha256": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The draft those answers were given for: 409 when it has changed since.",
+            "title": "Draft Sha256"
+          },
           "move_running": {
             "default": false,
             "description": "Issue 333: move running sites of older releases to this release once it is live (the\nworker moves those that move cleanly; the rest stay, listed under Running sites). No body\nmeans false.",
@@ -11868,6 +12674,23 @@
             ],
             "description": "Who takes the step: someone who could do it. Leave out with `to_group`.",
             "title": "User Id"
+          },
+          "user_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Instead of `user_id`: several people who could do it, only they may take it, and the first\nto take it has it (issue 712). One alone is as `user_id`.",
+            "title": "User Ids"
           }
         },
         "title": "ReassignIn",
@@ -11885,7 +12708,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null: it went back to its group.",
+            "description": "Null: it went back to its group, or to several people (`offered_to`).",
             "title": "Assignee"
           },
           "assignee_name": {
@@ -11913,6 +12736,15 @@
               "$ref": "#/components/schemas/NotMovedOut"
             },
             "title": "Not Moved",
+            "type": "array"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "The names of the several people who may take it now.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
             "type": "array"
           },
           "task_id": {
@@ -13491,13 +14323,28 @@
             "type": "string"
           },
           "by": {
-            "format": "uuid",
-            "title": "By",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null, as every name here, when I may not know who has the step (issue 712).",
+            "title": "By"
           },
           "by_name": {
-            "title": "By Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
           }
         },
         "required": [
@@ -13840,6 +14687,7 @@
         "properties": {
           "choice": {
             "enum": [
+              "ask",
               "keep",
               "reopen"
             ],
@@ -14017,6 +14865,7 @@
               {
                 "enum": [
                   "leave",
+                  "ask",
                   "keep",
                   "reopen"
                 ],
@@ -14068,6 +14917,7 @@
           "outcome": {
             "enum": [
               "moves",
+              "moves_asking",
               "moves_keeping",
               "moves_reopening",
               "stays",
@@ -14083,6 +14933,7 @@
               {
                 "enum": [
                   "leave",
+                  "ask",
                   "keep",
                   "reopen"
                 ],
@@ -14387,6 +15238,34 @@
           "is"
         ],
         "title": "StageRule",
+        "type": "object"
+      },
+      "StageWaitsOut": {
+        "description": "A stage that can't start without the approval.",
+        "properties": {
+          "after": {
+            "description": "The stages that lead to it: whoever works there is told before they send.",
+            "items": {
+              "type": "string"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "name",
+          "after"
+        ],
+        "title": "StageWaitsOut",
         "type": "object"
       },
       "StandInRun": {
@@ -15394,6 +16273,12 @@
             "description": "Operaton's form key, `zm:<task id>`.",
             "title": "Form Key"
           },
+          "held": {
+            "default": false,
+            "description": "Someone has it whom I may not know (issue 712): no `assignee` then.",
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -15412,10 +16297,11 @@
           },
           "kind": {
             "default": "step",
-            "description": "`missing_details` (issue 424): a request for details a release requires of a moved case; `id`\nis the request's (`GET /app/missing-details/{id}`), not a task's.",
+            "description": "`missing_details` (issue 424): a request for details a release requires of a moved case; `id`\nis the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue\n844): an approval the case's step was done without; opened and sent as a task, by its `id`.",
             "enum": [
               "step",
-              "missing_details"
+              "missing_details",
+              "missing_approval"
             ],
             "title": "Kind",
             "type": "string"
@@ -15579,6 +16465,12 @@
             "description": "Operaton's form key, `zm:<task id>`.",
             "title": "Form Key"
           },
+          "held": {
+            "default": false,
+            "description": "Someone has it whom I may not know (issue 712): no `assignee` then.",
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -15597,10 +16489,11 @@
           },
           "kind": {
             "default": "step",
-            "description": "`missing_details` (issue 424): a request for details a release requires of a moved case; `id`\nis the request's (`GET /app/missing-details/{id}`), not a task's.",
+            "description": "`missing_details` (issue 424): a request for details a release requires of a moved case; `id`\nis the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue\n844): an approval the case's step was done without; opened and sent as a task, by its `id`.",
             "enum": [
               "step",
-              "missing_details"
+              "missing_details",
+              "missing_approval"
             ],
             "title": "Kind",
             "type": "string"
@@ -15608,6 +16501,15 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "Nobody holds it: the names of the several people it was given to (issue 712).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
+            "type": "array"
           },
           "on_hold": {
             "default": false,
@@ -17199,6 +18101,99 @@
         "title": "VersionCases",
         "type": "object"
       },
+      "WaitingStepOut": {
+        "description": "A step that is next for the reader and hasn't opened: its case waits for an approval.",
+        "properties": {
+          "asked": {
+            "description": "Whom they are asked of; empty: a client admin is to say.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Asked",
+            "type": "array"
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Code"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "needs": {
+            "description": "The approvals it waits for.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Needs",
+            "type": "array"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "step": {
+            "description": "The names of the stage that waits and of its first step that would be the reader's.",
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_code",
+          "flow",
+          "stage",
+          "step",
+          "needs",
+          "asked",
+          "since"
+        ],
+        "title": "WaitingStepOut",
+        "type": "object"
+      },
+      "WaiveApprovalsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "reason": {
+            "description": "Shown on the case.",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ids",
+          "reason"
+        ],
+        "title": "WaiveApprovalsIn",
+        "type": "object"
+      },
       "WaiveIn": {
         "additionalProperties": false,
         "properties": {
@@ -17661,6 +18656,42 @@
                     "$ref": "#/components/schemas/AttentionItem"
                   },
                   "title": "Response Get Attention App Admin Attention Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/missing-approvals": {
+      "get": {
+        "description": "Missing approvals a client admin has to do something about.",
+        "operationId": "get_attention_app_admin_attention_missing_approvals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MissingApprovalAttention"
+                  },
+                  "title": "Response Get Attention App Admin Attention Missing Approvals Get",
                   "type": "array"
                 }
               }
@@ -19373,6 +20404,140 @@
           }
         },
         "summary": "Update Row",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/missing-approvals/ask": {
+      "post": {
+        "description": "Ask for these approvals: of whoever the release names, or of `to`. One answer per site.",
+        "operationId": "post_ask_app_admin_missing_approvals_ask_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskApprovalsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ApprovalAnsweredOut"
+                  },
+                  "title": "Response Post Ask App Admin Missing Approvals Ask Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Ask",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/missing-approvals/choices": {
+      "post": {
+        "description": "Whom these requests can be asked of, and why not the others.",
+        "operationId": "post_choices_app_admin_missing_approvals_choices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalIdsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproverChoicesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Choices",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/missing-approvals/waive": {
+      "post": {
+        "description": "Let these sites go on without the approval, with a reason. One answer per site.",
+        "operationId": "post_waive_app_admin_missing_approvals_waive_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaiveApprovalsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ApprovalAnsweredOut"
+                  },
+                  "title": "Response Post Waive App Admin Missing Approvals Waive Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Waive",
         "tags": [
           "app"
         ]
@@ -21253,6 +22418,53 @@
         ]
       }
     },
+    "/app/cases/{code}/missing-approvals": {
+      "get": {
+        "description": "The approvals the case misses since it moved to a newer release: whom each is asked of, and\nwhere the case waits for it; and those waived, with why. 404 as the case.",
+        "operationId": "get_case_approvals_app_cases__code__missing_approvals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CaseApprovalOut"
+                  },
+                  "title": "Response Get Case Approvals App Cases  Code  Missing Approvals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Case Approvals",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases/{code}/priority": {
       "post": {
         "description": "Set how urgent the case is, with a reason, or give it back to its flow's rule (issue 558).\n403 unless the flow's `priority.set_by` admits the user, 409 when the case has ended or is\narchived, 422 at `level` when it has that level already.",
@@ -22479,6 +23691,86 @@
         ]
       }
     },
+    "/app/missing-approvals/waiting": {
+      "get": {
+        "description": "The steps that are next for you, in cases that wait for a missing approval. They can't be\nopened yet.",
+        "operationId": "get_waiting_app_missing_approvals_waiting_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WaitingStepOut"
+                  },
+                  "title": "Response Get Waiting App Missing Approvals Waiting Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Waiting",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/missing-approvals/{request}": {
+      "get": {
+        "description": "A missing approval asked of you (or any, for a client admin): why, and each entry with its\nanswers. 404 otherwise. It is decided as a task, by the id `missing:<request>`.",
+        "operationId": "get_missing_approval_app_missing_approvals__request__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingApprovalOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Missing Approval",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/missing-details/{md_id}": {
       "get": {
         "description": "A request asked of you (or any, for a client admin); 404 otherwise.",
@@ -23154,7 +24446,7 @@
     },
     "/app/tasks/{task_id}/assignee": {
       "post": {
-        "description": "Hand an open step to someone else, or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. Only this step\nmoves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.\nSomeone who couldn't do it is 422; access as for the candidates. Each step is checked on its\nown before any moves: if one of several can't, nothing moves and the 422 names it (one I can't\nsee is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one\nleft behind.",
+        "description": "Hand an open step to someone else, to several people of whom the first to take it has it\n(`user_ids`), or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. Only this step\nmoves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.\nSomeone who couldn't do it is 422; access as for the candidates. Each step is checked on its\nown before any moves: if one of several can't, nothing moves and the 422 names it (one I can't\nsee is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one\nleft behind.",
         "operationId": "reassign_task_app_tasks__task_id__assignee_post",
         "parameters": [
           {
@@ -28534,6 +29826,50 @@
           }
         },
         "summary": "Publish Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/publish/missing-approvals": {
+      "get": {
+        "description": "What moving the running sites to the draft would ask of whom (issue 844), for the question\nbefore Publish: `PublishIn.changed` takes the answers.",
+        "operationId": "publish_asks_owner_clients__client_id__publish_missing_approvals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishAsksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Publish Asks",
         "tags": [
           "owner"
         ]

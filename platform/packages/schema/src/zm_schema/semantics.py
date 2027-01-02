@@ -2320,6 +2320,26 @@ def semantic_errors(
             to = ", ".join(dict.fromkeys(f"'{o.to}'" for o in task.outcomes))
             err(at, f"every button of '{step}' leads elsewhere ({to}): name a step they lead to")
 
+    def check_needed_by(
+        stage: Stage, sp: str, keys: list[str], order: dict[str, set[str]], label: str
+    ) -> None:
+        """Issue 844: an approval names stages that can still be ahead of its own."""
+        before = ancestors(order, stage.key)
+        for t, tp, _ in stage_tasks(stage, sp):
+            for ci, link in enumerate(t.approval.chain if t.approval else []):
+                for ni, k in enumerate(link.needed_by):
+                    at = join(tp, "approval.chain", ci, "needed_by", ni)
+                    if is_cleanup(tp):
+                        err(at, "a clean-up step runs as the case closes: no stage waits for it")
+                    elif k not in keys:
+                        err(at, f"unknown stage '{k}' in {label}")
+                    elif k == stage.key:
+                        err(at, "this is the approval's own stage: name a later one")
+                    elif k in before:
+                        err(at, f"stage '{k}' starts before '{stage.key}': name a later one")
+                    elif k in link.needed_by[:ni]:
+                        err(at, "listed twice")
+
     def check_not_done_by(flow: Flow | Subflow, fp: str) -> None:
         """Issue 504: a step is kept apart from steps that are surely over when it opens, or their
         doer could still do them after it. One that opens on demand (a watch's, a broadcast) has no
@@ -3050,6 +3070,8 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
+        for si, stage in own:
+            check_needed_by(stage, join(fp, "stages", si), keys, order, label)
         check_not_done_by(flow, fp)
         if not pending and (loop := trigger_loop(flow.stages)):
             err(join(fp, "stages"), f"these wait for each other in a loop: {', '.join(loop)}")

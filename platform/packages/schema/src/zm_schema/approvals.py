@@ -7,7 +7,7 @@ is the approver itself, `{department, level}`. Each step is the user task
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from zm_schema.blocks import is_block, sequences, watch_steps
+from zm_schema.blocks import is_block, sequences, tasks_in, watch_steps
 from zm_schema.subflows import flat_stages
 
 ALLOW_SELF_FROM = 3
@@ -121,6 +121,37 @@ def step_ids(task_id: str, chain: Iterable[Mapping[str, Any]]) -> list[str]:
         aid = f"{task_id}__appr_{_key(approver(link))}"
         ids.append(aid if aid not in ids else f"{aid}_{i}")
     return ids
+
+
+END = "_end"
+"""The waiting point before a flow's end (`points`); no stage key starts with an underscore."""
+
+
+def _links(stage: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each approval step of a raw stage, with its chain link. Not those of its clean-up, which
+    runs only as the case closes."""
+    for t in [*tasks_in(stage.get("tasks")), *watch_steps(stage)]:
+        chain = (t.get("approval") or {}).get("chain") or []
+        yield from zip(step_ids(t["id"], chain), chain, strict=True)
+
+
+def needed_by(stages: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """Stage key → the approval steps of the raw `stages` that name it (issue 844)."""
+    out: dict[str, list[str]] = {}
+    for stage in stages:
+        for aid, link in _links(stage):
+            for k in link.get("needed_by") or []:
+                out.setdefault(k, []).append(aid)
+    return out
+
+
+def points(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Where a case of the raw `flow` waits for an approval a release added after it passed the step
+    (issue 844), each with the approval steps it waits for: before each stage that needs one, and
+    `END`, before the flow ends, for all of them. The compiler puts a waiting point there."""
+    stages = flat_stages(workflow, flow)
+    every = [aid for s in stages for aid, _ in _links(s)]
+    return needed_by(stages) | ({END: every} if every else {})
 
 
 def step_forms(task: Mapping[str, Any]) -> list[tuple[str, str]]:

@@ -311,10 +311,26 @@ def test_an_approval_that_was_kept_once_is_kept_again() -> None:
     [appr] = approvals.step_ids(t)
     ran = [{"activityId": k, "endTime": "x"} for k in ("a1", appr, "a1")]
     yes = {f"{appr}_outcome": "approve"}
-    assert rework.kept([t], ran[:2], [], yes) == ["a1"]
-    assert rework.kept([t], ran, [], yes) == []
-    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "kept"}) == ["a1"]
-    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "false"}) == []
+    assert rework.kept([t], ran[:2], [], yes, {}) == ["a1"]
+    assert rework.kept([t], ran, [], yes, {}) == []
+    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "kept"}, {}) == ["a1"]
+    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "false"}, {}) == []
+
+
+def test_an_approval_asked_for_after_the_step_is_kept_once_it_is_given() -> None:
+    """Issue 844: the step was done before a release asked Legal L2 (and L1) of it."""
+    chain = [{"approver": {"department": "legal", "level": n}} for n in (1, 2)]
+    t = {"id": "a1", "approval": {"if_reopened": "keep", "chain": chain[1:]}}
+    ran = [{"activityId": "a1", "endTime": "x"}]
+    assert rework.kept([t], ran, [], {}, {"a1": True}) == ["a1"]
+    assert rework.kept([t], ran, [], {}, {"a1": False}) == []  # still asked: the flow asks it
+    # the first approver had approved it in the flow, the second is still asked apart
+    both = {"id": "a1", "approval": {"if_reopened": "keep", "chain": chain}}
+    first, _ = approvals.step_ids(both)
+    ran = [*ran, {"activityId": first, "endTime": "x"}]
+    yes = {f"{first}_outcome": "approve"}
+    assert rework.kept([both], ran, [], yes, {"a1": False}) == []
+    assert rework.kept([both], ran, [], yes, {"a1": True}) == ["a1"]
 
 
 def test_the_diff_says_what_reopening_does() -> None:

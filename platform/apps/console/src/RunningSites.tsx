@@ -203,6 +203,13 @@ function RepairByCode({ clientId }: { clientId: string }) {
 /** A move's "Reopen the stage" the worker hasn't run yet (#367). */
 const reopening = (m: MoveOut): boolean => Object.values(m.rechecks ?? {}).some((s) => s.choice === "reopen" && s.outcome == null);
 
+/** What was done with a moved site's changed decisions. */
+function settledLine(s: NonNullable<MoveOut["rechecks"]>[string]): string {
+  if (s.choice === "keep") return `kept (${s.rechecks.map(changedLine).join("; ")})`;
+  if (s.choice === "ask") return "moved, and what it missed is asked for";
+  return s.outcome ?? `${s.stage_name} starts again once it moved (within a minute)`;
+}
+
 function MoveItem({ move, nouns }: { move: MoveOut; nouns: CaseNouns }) {
   const settled = Object.entries(move.rechecks ?? {});
   const by = startedBy(move);
@@ -228,7 +235,7 @@ function MoveItem({ move, nouns }: { move: MoveOut; nouns: CaseNouns }) {
         <Stack component="ul" gap={2} m={0} pl="md" aria-label="Changed decisions settled">
           {settled.map(([code, s]) => (
             <Text component="li" key={code} size="sm">
-              {`${code}: ${s.choice === "keep" ? `kept (${s.rechecks.map(changedLine).join("; ")})` : (s.outcome ?? `${s.stage_name} starts again once it moved (within a minute)`)}`}
+              {`${code}: ${settledLine(s)}`}
             </Text>
           ))}
         </Stack>
