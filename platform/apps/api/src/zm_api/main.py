@@ -196,6 +196,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
             "Content-Type",
             "Idempotency-Key",
             "X-Request-Id",
+            second_step.HEADER,
             *PREVIEW_HEADERS,
         ],
         expose_headers=["X-Request-Id", "X-Truncated"],

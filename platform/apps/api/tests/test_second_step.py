@@ -59,6 +59,26 @@ def test_every_action_that_cant_be_undone_asks_for_the_code() -> None:
     }
 
 
+def test_a_browser_may_send_the_code_from_the_consoles_own_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from zm_api.main import create_app
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://console.test")
+    asked = TestClient(create_app()).options(
+        f"/owner/clients/{uuid.uuid4()}/delete",
+        headers={
+            "Origin": "https://console.test",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type,x-owner-code",
+        },
+    )
+    assert asked.status_code == 200, asked.text
+    assert "x-owner-code" in asked.headers["access-control-allow-headers"].lower()
+
+
 # --- on the platform database ------------------------------------------------------------------
 
 integration = [pytest.mark.integration, pytest.mark.usefixtures("real_owner_check")]
@@ -174,6 +194,10 @@ class TestOnTheDatabase:
         assert on.sign_in("asha").json()["step"] == "code"  # nothing changed yet
         done = give(on, step.json()["ticket"], new.code())
         assert done.status_code == 200 and len(done.json()["recovery_codes"]) == 10
+        # the ticket is spent: not with the same code, nor with the next
+        spent = second_step.code_at(new.secret, new.last)
+        for code in (spent, new.code()):
+            assert give(on, step.json()["ticket"], code).status_code == 401
         ticket = on.sign_in("asha").json()["ticket"]
         assert give(on, ticket, phone.code()).status_code == 403  # the old phone
         signed = give(on, ticket, new.code()).json()

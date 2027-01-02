@@ -44,6 +44,7 @@ LATE = 1
 TICKET = 10 * 60
 RECOVERY = 10
 NEEDED = "code_needed"
+HEADER = "X-Owner-Code"
 WRONG = "That code isn't right. Each one works once: wait for the next"
 OLD = "This took too long. Sign in again"
 
@@ -115,6 +116,11 @@ def _fingerprint(password_hash: Any) -> str:
     return hashlib.sha256(str(password_hash).encode()).hexdigest()[:16]
 
 
+def _phone(sealed: bytes | None) -> str | None:
+    """Which authenticator an account has now, without what it holds."""
+    return None if sealed is None else hashlib.sha256(_secret(sealed)).hexdigest()[:16]
+
+
 def _secret(sealed: bytes) -> bytes:
     return base64.b32decode(secrets.unseal(bytes(sealed))["secret"])
 
@@ -135,8 +141,8 @@ def ask(owner: Any, *, again: bool = False) -> auth.SignInStep:
         )
     secret = base64.b32encode(random.token_bytes(20)).decode()
     claims["new"] = secrets.seal({"secret": secret}).decode()
-    # a phone is replaced only by a ticket made once the old one's code was given
-    claims["had"] = owner["step_secret"] is not None
+    # the phone this takes the place of: once there is another, the ticket is worthless
+    claims["had"] = _phone(owner["step_secret"])
     label = quote(f"Z-Matrix:{owner['email']}")
     query = urlencode({"secret": secret, "issuer": "Z-Matrix"})
     return auth.SignInStep(
@@ -218,7 +224,7 @@ async def give_code(body: CodeIn, request: Request, response: Response) -> Signe
             raise Unauthorized(OLD)
         if sealed := claims.get("new"):
             # set up meanwhile, in another tab or by someone else: this ticket is too late
-            if (owner["step_secret"] is not None) != claims["had"]:
+            if _phone(owner["step_secret"]) != claims["had"]:
                 raise Unauthorized(OLD)
             fresh = await conn.execute(
                 text(
@@ -255,7 +261,7 @@ async def give_code(body: CodeIn, request: Request, response: Response) -> Signe
 async def confirmed(
     request: Request,
     owner: OwnerCtx,
-    x_owner_code: Annotated[str | None, Header(alias="X-Owner-Code", max_length=40)] = None,
+    x_owner_code: Annotated[str | None, Header(alias=HEADER, max_length=40)] = None,
 ) -> None:
     """The code again, before something that can't be undone or shows a password: 403 `code_needed`
     without one."""
