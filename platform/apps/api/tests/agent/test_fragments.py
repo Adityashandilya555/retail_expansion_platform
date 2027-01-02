@@ -1008,3 +1008,14 @@ def test_a_copied_flow_renames_the_limits_of_its_own_rules() -> None:
     assert new["priority"]["rules"][0]["when"]["value"] == {"limit": "p_cfo"}
     assert new["stages"][0]["run_if"]["value"] == {"limit": "p_cfo"}
     assert above["value"] == {"limit": "cfo"}  # the source is left as it was
+
+
+def test_a_stage_brings_who_may_go_on_without_its_step() -> None:
+    """Issue 775: a role only that setting names."""
+    who = {"department": "bd", "level": 1}
+    step = {"id": "cost", "name": "Cost", "performer": who, "go_on_without": [{"role": "ceo"}]}
+    lanes = [[step], [{"id": "a1", "name": "A1", "performer": who}]]
+    src = {"org": {"departments": [{"key": "bd"}], "roles": [{"key": "ceo"}]}}
+    needs = fragments._Needs(src)
+    needs.stage({"key": "s", "department": "bd", "tasks": [{"key": "p", "lanes": lanes}]})
+    assert needs.roles == ["ceo"]

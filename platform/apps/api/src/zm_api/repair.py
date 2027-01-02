@@ -76,6 +76,7 @@ from zm_compiler.compile import (
     step_go_flag,
     subflow_process_key,
     unruled_node,
+    went_on_flag,
 )
 from zm_schema import flat_stages
 from zm_schema.approvals import END, needed_by
@@ -958,10 +959,16 @@ async def _plan_reopen(
         if t.get("at_stage_end") != "close"
     ]
     if sides:
-        flags = [side_flag(t["id"]) for t in sides]
+        flags = [f(t["id"]) for t in sides for f in (side_flag, went_on_flag)]
         ran = await ctx.operaton.history_variables([case.process_instance_id], flags)
-        left = {v["name"] for v in ran if v["value"] == case.process_instance_id}
-        sides = [t for t in sides if side_flag(t["id"]) in left]
+        held = {v["name"]: v["value"] for v in ran}
+        sides = [
+            t
+            for t in sides
+            if held.get(side_flag(t["id"])) == case.process_instance_id
+            # issue 775: its stage waited for it still, and is behind the case now
+            and (held.get(went_on_flag(t["id"])) or not t.get("go_on_without"))
+        ]
     return Plan(
         "reopen",
         stage,

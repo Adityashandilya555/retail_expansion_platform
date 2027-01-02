@@ -42,6 +42,7 @@ from zm_schema.models import (
     Condition,
     CountCondition,
     Decision,
+    DueField,
     FieldApprover,
     FieldCondition,
     FieldPerformer,
@@ -645,6 +646,7 @@ class _Check:
             elif isinstance(it, Decision):
                 st = self.decision(it, p, st, run)
             elif isinstance(it, ForEachBlock):
+                self._needs(st, it.for_each, join(p, "for_each"))
                 done = self.walk(it.steps, join(p, "steps"), st, run)
                 for x, _, _ in stage_items(it.steps, "", Place(())):
                     if isinstance(x, Task):
@@ -778,6 +780,10 @@ class _Check:
         skipped = self.assume(st, t.skip_if) if t.skip_if is not None else None
         st = self._arrive(self.assume(st, t.skip_if, False), "do", t.id, run)
         self.reads(t, p, st)
+        slas = [t.sla, *(t.approval.sla_of(x) for x in t.approval.chain)] if t.approval else [t.sla]
+        for sla in slas:
+            if sla is not None and isinstance(sla.due, DueField):
+                self._needs(st, sla.due.field, join(p, "sla"))
         opened, st = st, self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
         if t.documents_from in self.types:  # issue 557: those the list names are required
             key, ways = t.documents_from, dict(st.ways)

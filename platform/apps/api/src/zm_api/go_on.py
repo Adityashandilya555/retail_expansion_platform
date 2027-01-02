@@ -8,7 +8,7 @@ closes it. A stage that runs again waits for it again.
 
 What says that the case went on, who let it and why is the event the step's team is told by
 (`app.events`, kind `went_on`), saved once the engine did it. An answer that was lost is made good
-by pressing again: the main instance's `went_on_flag` says that it happened.
+by pressing again: the main instance's `went_on_flag` says that it happened, and for which wait.
 
 The locks are `more_time`'s, in its order, so no submit, hold or repair comes in between."""
 
@@ -21,7 +21,16 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls, cases, imports, missing_details, more_time, notifications, tasks
+from zm_api import (
+    case_controls,
+    cases,
+    imports,
+    missing_details,
+    more_time,
+    notifications,
+    rework,
+    tasks,
+)
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, Forbidden, NotFound
 from zm_api.operaton import Json
@@ -68,7 +77,9 @@ def _step_of(task_def_key: str) -> str:
 
 
 def team_of(workflow: Mapping[str, Any], flow_key: str, key: str) -> str:
-    """Who does the step: its role, else its department."""
+    """Who does the step (`key`: a task of it, its approval's too): its role, else its
+    department."""
+    key = _step_of(key)
     org = workflow.get("org") or {}
     step = notifications._task(workflow, flow_key, key) or {}
     role = (step.get("performer") or {}).get("role")
@@ -78,16 +89,22 @@ def team_of(workflow: Mapping[str, Any], flow_key: str, key: str) -> str:
     return next((d["name"] for d in org.get("departments") or [] if d["key"] == own), key)
 
 
+def _dedupe(gate: str) -> str:
+    """One row for each time a stage waited: pressed again, nothing is told twice."""
+    return f"{notifications.WENT_ON}:{gate}"
+
+
 async def events(conn: AsyncConnection, case_id: UUID) -> Sequence[Any]:
-    """Each time the case went on without a step: which, who let it, when and why."""
+    """Each time the case went on without a step: which, who let it, when and why, and the `gate`
+    its stage waited at."""
     found = await conn.execute(
         text(
             "select e.task_key, e.stage, e.at, e.actor, u.name as by_name,"
-            " e.payload ->> 'reason' as reason from app.events e"
+            " e.payload ->> 'reason' as reason, substr(e.dedupe, :n) as gate from app.events e"
             " left join app.users u on u.id = e.actor"
             " where e.case_id = :c and e.kind = :k order by e.at, e.id"
         ),
-        {"c": case_id, "k": notifications.WENT_ON},
+        {"c": case_id, "k": notifications.WENT_ON, "n": len(_dedupe("")) + 1},
     )
     return found.all()
 
@@ -104,18 +121,21 @@ def offered(
     open_steps: Iterable[str],
     running: Collection[str],
     variables: Mapping[str, Any],
+    recorded: Collection[str],
     levels: Mapping[str, int],
     roles: Collection[str],
 ) -> list[Offer]:
     """The steps the user can let the case go on without, from what the case page has read: open
     (`open_steps`: their keys), in a stage that runs (`running`: their keys), and not gone on
-    without since it began to wait (`variables`: the main instance's). The press asks the engine."""
+    without since it began to wait (`variables`: the main instance's), unless that isn't `recorded`
+    (the gates of `events`): its answer was lost. The press asks the engine."""
     out = []
     for key in dict.fromkeys(_step_of(k) for k in open_steps):
         found = _find(workflow, case.flow, key)
-        if found is None or found[1]["key"] not in running:
+        if found is None:
             continue
-        if variables.get(went_on_flag(key)) == case.process_instance_id:
+        went = variables.get(went_on_flag(key))
+        if went in recorded if went else found[1]["key"] not in running:
             continue
         if admits(found[0]["go_on_without"], levels, roles):
             out.append(Offer(key, found[0]["name"], team_of(workflow, case.flow, key)))
@@ -146,15 +166,8 @@ async def go_on(ctx: ClientContext, user_id: UUID, code: str, body: GoOnIn) -> G
         if any(i.get("suspended") for i in instances):
             raise Conflict("The case is on hold: resume it first")
         main = case.process_instance_id
-        side = next(
-            (
-                a["id"]
-                for a in activities(await here.operaton.activity_instances(main))
-                if a.get("activityId") == side_node(step["id"])
-            ),
-            None,
-        )
-        if side is None:
+        tree = activities(await here.operaton.activity_instances(main))
+        if not any(a.get("activityId") == side_node(step["id"]) for a in tree):
             raise Conflict(f"{step['name']} isn't open any more")
         process = f"{instances[0]['definitionKey']}__{stage['key']}"
         waits, gate = None, ""
@@ -163,35 +176,27 @@ async def go_on(ctx: ClientContext, user_id: UUID, code: str, body: GoOnIn) -> G
                 for a in activities(await here.operaton.activity_instances(i["id"])):
                     if a.get("activityId") == go_on_gate(step["id"]):
                         waits, gate = i["id"], a["id"]
-        # one row for each time its stage waited: pressed again, nothing is told twice
-        dedupe = f"{notifications.WENT_ON}:{side}:"
-        if waits is None:
-            if await here.operaton.variable(main, went_on_flag(step["id"])) != main:
+        if waits is None:  # pressed again: recorded now if it wasn't
+            gate = await here.operaton.variable(main, went_on_flag(step["id"]))
+            if not gate:
                 raise Conflict(f"The case isn't waiting for {step['name']} now")
-            told = await conn.execute(
-                text(
-                    "select 1 from app.events where case_id = :c and starts_with(dedupe, :d)"
-                    " limit 1"
-                ),
-                {"c": case.id, "d": dedupe},
-            )
-            if told.first() is not None:
-                return GoOnOut(code=code, step=step["id"])
         else:
+            await rework.refuse_if_paused(here, case, workflow, step["id"])
             hidden = await tasks.hidden_now(conn, workflow, me.levels)
             await _refuse(here, conn, case, workflow, step, hidden)
         open_ = await here.operaton.all_tasks({"processInstanceId": main})
-        task = next((t for t in open_ if _step_of(t["taskDefinitionKey"]) == step["id"]), {})
+        its = [t for t in open_ if _step_of(t["taskDefinitionKey"]) == step["id"]]
         await notifications.emit(
             conn,
             notifications.WENT_ON,
             case.id,
-            dedupe + gate,
-            task_id=task.get("id"),
-            task_key=task.get("taskDefinitionKey") or step["id"],
+            _dedupe(gate),
+            task_id=its[0]["id"] if its else None,
+            task_key=its[0]["taskDefinitionKey"] if its else step["id"],
             stage=stage["key"],
             actor=user_id,
-            payload={"reason": body.reason},
+            # an approval of several people is a task for each
+            payload={"reason": body.reason, "tasks": [t["id"] for t in its]},
         )
         if waits is not None:
             # last: if it fails nothing is saved, and if only its answer is lost, see above

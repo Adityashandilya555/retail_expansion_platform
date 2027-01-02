@@ -132,6 +132,26 @@ def test_a_rule_on_its_button() -> None:
     assert lacks(doc) == {"": ["B1"]}
 
 
+def test_a_list_gone_through_and_a_date_a_step_is_due_on() -> None:
+    """Empty, the steps for each item would be passed over, and the step would have no deadline."""
+    b = [
+        {"key": "each", "for_each": "shops", "steps": [step("s1")]},
+        step("b2", sla={"due": {"field": "opening"}}),
+    ]
+    d = draft(A, stage("b", b, after=["a"]))
+    options = [{"id": "x", "label": "X"}]
+    d["fields"]["shops"] = {
+        "type": "multi_select", "label": "Shops", "options": options, "required": True,
+    }  # fmt: skip
+    d["fields"]["opening"] = {"type": "date", "label": "Opening", "required": True}
+    rows = [[{"field": "shops"}], [{"field": "opening"}]]
+    d["forms"]["cost"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    assert validate(d) == []
+    doc = migrate(d)
+    assert lacks(doc) == {"shops": ["B"], "opening": ["B2"]}
+    assert lacks(doc, shops=["x"], opening="2027-02-01") == {}
+
+
 def test_what_does_without_it() -> None:
     """A rule that says what empty means, a fallback, a step shown it, one asked again first."""
     said = BIG | {"if_empty": "no_match"}

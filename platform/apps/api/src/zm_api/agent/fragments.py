@@ -321,6 +321,8 @@ class _Needs:
         self.department(stage.get("department"))
         for t in _tasks(stage):
             self.performer(t["performer"])
+            for who in t.get("go_on_without", []):  # issue 775
+                self.performer(who)
             self.form(t.get("form"))
             for key in t.get("show", []):
                 self.field(key)

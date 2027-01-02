@@ -36,6 +36,7 @@ from zm_api.errors import Conflict
 from zm_api.operaton import Json
 from zm_compiler.compile import (
     go_flag,
+    go_on_gate,
     kept_flag,
     lanes_read,
     milestone_flag,
@@ -76,7 +77,8 @@ def _ids(item: Mapping[str, Any]) -> set[str]:
     if is_block(item):
         inside = set().union(*(_ids(x) for seq in sequences(item) for x in seq), set())
         return {item["key"], f"{item['key']}__join", *inside} if "key" in item else inside
-    waits = {item["id"], f"{item['id']}_wait", step_gate(item["id"]), step_unmet(item["id"])}
+    gates = {step_gate(item["id"]), step_unmet(item["id"]), go_on_gate(item["id"])}
+    waits = {item["id"], f"{item['id']}_wait", *gates}
     return waits | set(approvals.step_ids(item) if item.get("approval") else ())
 
 

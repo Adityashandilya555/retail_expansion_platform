@@ -1043,12 +1043,13 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
         for user in filter(None, named):
             await add({"user": user})
     if not found and event["task_id"] and not given and event["kind"] not in MOVES:
-        try:  # a task still open: its assignee, else its candidates
-            task = await ctx.operaton.get_task(event["task_id"])
-            for uid, email in await reminders.people(ctx, task):
-                found.setdefault(uid, email)
-        except (NotFound, OperatonError):
-            pass
+        for task_id in payload.get("tasks") or [event["task_id"]]:  # issue 775: each
+            try:  # a task still open: its assignee, else its candidates
+                task = await ctx.operaton.get_task(task_id)
+                for uid, email in await reminders.people(ctx, task):
+                    found.setdefault(uid, email)
+            except (NotFound, OperatonError):
+                pass
     return list(found.items())
 
 

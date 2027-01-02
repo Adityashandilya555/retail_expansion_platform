@@ -556,9 +556,11 @@ def side_open(step_id: str) -> str:
 
 def closes(step: Task) -> str:
     """In the main process, as a side step's stage ends: whether the step closes with it. One the
-    case may go on without (issue 775) is left open only once somebody did."""
-    went = f"execution.getVariable('{went_on_flag(step.id)}') != execution.getProcessInstanceId()"
-    return side_open(step.id) + (f" && {went}" if step.go_on_without else "")
+    case may go on without (issue 775) is left open only once somebody did, and not by a repair
+    that cuts the stage short: it cancels the step too (`repair._with_sides`)."""
+    went = f"execution.getVariable('{went_on_flag(step.id)}')"
+    left = f" && (execution.isCanceled() || {went} == null)"
+    return side_open(step.id) + (left if step.go_on_without else "")
 
 
 def side_flag(step_id: str) -> str:
@@ -576,7 +578,7 @@ def go_on_gate(step_id: str) -> str:
 
 def went_on_flag(step_id: str) -> str:
     """The main instance's variable that says the case went on without the step while it was open:
-    the instance's id, as `side_flag`."""
+    which wait that ended, by its gate's activity instance id. Empty from when a stage waits."""
     return f"zm_went_on_{step_id}"
 
 
@@ -2200,7 +2202,8 @@ class _Compiler:
                     (
                         "end",
                         f"${{!execution.isCanceled() && {gone} && {is_open}"
-                        f" ? {ROOT}.setVariable({root}, '{went}', {root}) : null}}",
+                        f" ? {ROOT}.setVariable({root}, '{went}',"
+                        " execution.getActivityInstanceId()) : null}",
                     ),
                 ],
             )

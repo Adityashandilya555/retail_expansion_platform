@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import migration
+from zm_api import migration, rework
 from zm_api.operaton import OperatonClient
 from zm_api.publish import publish
 from zm_worker import notify
@@ -300,10 +300,28 @@ def test_the_engine_down_or_its_answer_lost(world: World, monkeypatch: pytest.Mo
         monkeypatch.setattr(OperatonClient, "set_variable", real)
         opens(code, *left)
         assert rows(code) == 0
+        assert [g["step"] for g in page(world, code)["go_on"]] == ["costing"]
     assert press(world, code).status_code == 200
+    assert page(world, code)["go_on"] == []
     assert press(world, code).status_code == 200
     opens(code, "b1", "costing")
     assert rows(code) == 1
+
+
+def test_a_paused_stage_waits(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What its stage started on was reopened (`if_reopened: pause`): no step of it is done now."""
+    code, _ = late(world)
+
+    async def why(*_: Any) -> str:
+        return "Paused until LOI is done again"
+
+    with monkeypatch.context() as m:
+        m.setattr(rework, "paused", why)
+        refused = press(world, code)
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "Paused until LOI is done again"
+    assert rows(code) == 0
+    opens(code, "costing")
 
 
 def test_a_held_case_waits(world: World) -> None:
@@ -348,8 +366,8 @@ def test_a_skipped_stage_closes_it(world: World) -> None:
     opens(code, "b1")
 
 
-def in_pune(w: World) -> tuple[str, dict[str, str]]:
-    """A case that waits in C for C_COST alone."""
+def to_c(w: World) -> tuple[str, dict[str, str]]:
+    """A case in C, with both lanes open."""
     code = w.start(city="Pune")
     now = opens(code, "a1", "costing", "fees")
     w.ok("asha", now["a1"], "submit", values=ANSWER)
@@ -357,13 +375,21 @@ def in_pune(w: World) -> tuple[str, dict[str, str]]:
     w.ok("bina", now["fees"], "submit", values={"fee": 5000})
     w.ok("asha", opens(code, "b1")["b1"], "submit", values=ANSWER)
     w.ok("asha", opens(code, "c0")["c0"], "submit", values=ANSWER)
-    w.ok("asha", opens(code, "c1", "c_cost")["c1"], "submit", values=ANSWER)
+    return code, opens(code, "c1", "c_cost")
+
+
+def in_pune(w: World) -> tuple[str, dict[str, str]]:
+    """A case that waits in C for C_COST alone."""
+    code, now = to_c(w)
+    w.ok("asha", now["c1"], "submit", values=ANSWER)
     return code, opens(code, "c_cost")
 
 
-def test_sent_back_in_its_own_stage_it_waits_again(world: World) -> None:
+def test_sent_back_in_its_own_stage_it_waits_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The stage's process is the same, and the step is open still: it isn't opened twice, and each
-    time is told."""
+    time is told, also where the engine's answer is lost the second time."""
     code, _ = in_pune(world)
     assert press(world, code, "c_cost").status_code == 200
     assert page(world, code)["go_on"] == []
@@ -379,9 +405,55 @@ def test_sent_back_in_its_own_stage_it_waits_again(world: World) -> None:
     world.ok("asha", opens(code, "c1", "c_cost")["c1"], "submit", values=ANSWER)
     opens(code, "c_cost")
     assert [g["step"] for g in page(world, code)["go_on"]] == ["c_cost"]
+    real = OperatonClient.set_variable
+
+    async def lost(self: OperatonClient, *args: Any) -> None:
+        await real(self, *args)
+        raise RuntimeError("the answer was lost")
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_variable", lost)
+        assert press(world, code, "c_cost").status_code == 500
+    opens(code, "c2", "c_cost")
+    assert rows(code) == 1
+    assert press(world, code, "c_cost").status_code == 200
+    assert rows(code) == 2
+
+
+def test_moved_back_after_it_went_on_in_a_stage_still_running(world: World) -> None:
+    """The stage is cut short, and the step goes with it: it opens again with the stage."""
+    code, _ = in_pune(world)
     assert press(world, code, "c_cost").status_code == 200
     opens(code, "c2", "c_cost")
-    assert rows(code) == 2
+    repair(world, code, "move", "b")
+    world.ok("asha", opens(code, "b1")["b1"], "submit", values=ANSWER)
+    world.ok("asha", opens(code, "c0")["c0"], "submit", values=ANSWER)
+    now = opens(code, "c1", "c_cost")
+    world.ok("asha", now["c1"], "submit", values=ANSWER)
+    opens(code, "c_cost")
+    world.ok("bina", now["c_cost"], "submit", values=ANSWER, outcome="ok")
+    opens(code, "c2")
+
+
+@pytest.mark.parametrize("c1_done", [False, True])
+def test_a_step_before_the_lanes_reopened_while_they_wait(world: World, c1_done: bool) -> None:
+    """Its gate goes with the lanes: they meet once, and nothing is left behind."""
+    code, now = in_pune(world) if c1_done else to_c(world)
+    body = {"action": "step", "stage": "c", "step": "c0", "reason": "again"}
+    done = world.http.post(f"/app/cases/{code}/repair", json=body, headers=world.auth("sup"))
+    assert done.status_code == 200, done.text
+    world.ok("asha", opens(code, "c0", "c_cost")["c0"], "submit", values=ANSWER)
+    world.ok("asha", opens(code, "c1", "c_cost")["c1"], "submit", values=ANSWER)
+    world.ok("bina", now["c_cost"], "submit", values=ANSWER, outcome="ok")
+    world.ok("asha", opens(code, "c2")["c2"], "submit", values=ANSWER)
+
+    def asked() -> list[str]:
+        mine = world.http.get("/app/tasks", params={"case": code}, headers=world.auth("lena"))
+        return [t["id"] for t in mine.json() if t["form_key"].startswith("zm:c2__appr")]
+
+    (check,) = eventually(asked)
+    world.ok("lena", check, "submit", outcome="approve", values={})
+    assert over(code)
 
 
 def test_a_press_beside_its_deadline(world: World) -> None:
@@ -414,6 +486,18 @@ def test_a_reopened_case_has_the_step_once(world: World) -> None:
     now = opens(code, "b1", "costing")
     assert page(world, code)["go_on"] == []
     world.ok("bina", now["costing"], "submit", values={"cost": 3})
+    opens(code, "b1")
+
+
+def test_reopened_past_a_stage_nobody_went_on_from(world: World) -> None:
+    """The case was closed while it waited: the step is behind it, and doesn't come back."""
+    code, _ = late(world)
+    closed = world.http.post(
+        f"/app/cases/{code}/close", json={"reason": "x"}, headers=world.auth("sup")
+    )
+    assert closed.status_code == 200, closed.text
+    opens(code)
+    repair(world, code, "reopen", "b")
     opens(code, "b1")
 
 

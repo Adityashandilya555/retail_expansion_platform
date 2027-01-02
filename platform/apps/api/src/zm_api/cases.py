@@ -2753,6 +2753,7 @@ async def get_case(
             [s.key for s in steps],
             {s.key for s in row.stages if s.state == "open"},
             variables,
+            {w.gate for w in went},
             me.levels,
             me.roles,
         )

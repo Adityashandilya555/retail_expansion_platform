@@ -9,7 +9,7 @@ import pytest
 
 from zm_api import go_on, tasks
 
-MAIN = "main-1"
+MAIN, GATE = "main-1", "cost__go_on:1"
 HEAD = {"department": "legal", "level": 2}
 
 
@@ -55,11 +55,12 @@ CASE = tasks.Case(
         (["cost"], {"s"}, None, {"legal": 3}, [], True),  # a level admits those above it
         (["cost"], {"s"}, None, {}, ["ceo"], True),
         (["cost__appr_fin_L2"], {"s"}, None, {"legal": 2}, [], True),  # its approval is late
-        (["cost"], {"s"}, "main-0", {"legal": 2}, [], True),  # the case before it was reopened
+        # the engine's answer was lost and nothing recorded: pressed again, it is
+        (["cost"], set(), "cost__go_on:0", {"legal": 2}, [], True),
         (["cost"], {"s"}, None, {"legal": 1, "fin": 5}, [], False),
         (["a1"], {"s"}, None, {"legal": 2}, [], False),  # done in time
         (["cost"], set(), None, {"legal": 2}, [], False),  # its stage is over
-        (["cost"], {"s"}, MAIN, {"legal": 2}, [], False),  # gone on without already
+        (["cost"], {"s"}, GATE, {"legal": 2}, [], False),  # gone on without already
     ],
 )
 def test_who_is_offered_it_and_when(
@@ -73,11 +74,13 @@ def test_who_is_offered_it_and_when(
     wf = workflow()
     assert go_on.flags(wf["flows"][0]) == ["zm_went_on_cost"]
     held = {"zm_went_on_cost": went}
-    found = go_on.offered(wf, CASE, open_steps, running, held, levels, roles)
+    found = go_on.offered(wf, CASE, open_steps, running, held, {GATE}, levels, roles)
     assert found == ([go_on.Offer("cost", "COST", "Finance")] if offers else [])
 
 
 def test_a_role_is_named_as_the_team() -> None:
     wf = workflow(performer={"role": "cfo"})
-    [found] = go_on.offered(wf, CASE, ["cost"], {"s"}, {}, {"legal": 2}, [])
+    [found] = go_on.offered(wf, CASE, ["cost"], {"s"}, {}, set(), {"legal": 2}, [])
     assert found.team == "CFO"
+    # the activity too, where the approval of the step was late
+    assert go_on.team_of(wf, "site", "cost__appr_fin_L2") == "CFO"
