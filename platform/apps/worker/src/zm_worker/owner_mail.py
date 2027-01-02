@@ -3,6 +3,7 @@ and that an account's sign-ins are used up. The API writes them to `platform.own
 there while email isn't set up, and one that can't be sent is tried again each pass for a day. A
 link's token is forgotten once it is sent or too old, and never reaches the log."""
 
+import asyncio
 import logging
 from collections import Counter
 from typing import Any
@@ -12,6 +13,7 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import text
 
 from zm_api import secrets, settings
+from zm_api.context import PlatformRegistry
 from zm_worker import invites
 
 log = logging.getLogger("zm_worker.owner_mail")
@@ -108,3 +110,21 @@ async def send(engine: Any, mail: httpx.AsyncClient) -> Counter[str]:
             )
         out["sent" if error is None else "unsent"] += 1
     return out
+
+
+async def _pass() -> Counter[str]:
+    mail = invites.client()
+    if mail is None:
+        return Counter()
+    registry = PlatformRegistry()
+    try:
+        return await send(registry.engine(), mail)
+    finally:
+        await mail.aclose()
+        await registry.engine().dispose()
+
+
+def run_once() -> None:
+    """One pass, on a thread of its own: a slow mail service holds up no client's work."""
+    if out := asyncio.run(_pass()):
+        log.info("owner mail %s", dict(out))

@@ -800,7 +800,9 @@ async def owner_login(
     if owner is None or not right or owner["status"] != "active":
         raise Unauthorized(WRONG_OWNER)
     async with engine.begin() as conn:  # as in `login`: still the same person and password
-        now = await _one(conn, _OWNER + "id = :id for share", id=owner["id"])
+        # for update, not for share: its last sign-in is written below, and two sign-ins that both
+        # share the row would wait for each other
+        now = await _one(conn, _OWNER + "id = :id for update", id=owner["id"])
         if (
             now is None
             or now["status"] != "active"
@@ -827,6 +829,15 @@ async def owner_refresh(request: Request, response: Response) -> TokenOut:
     rotated = None
     if raw:
         async with request.app.state.platform.engine().begin() as conn:
+            # the account before its tokens, as every change of it (issue 727): a sign-out at the
+            # same moment then ends the token made here too, and neither waits for the other
+            await conn.execute(
+                text(
+                    "select 1 from platform.owners where id = (select owner_id from"
+                    " platform.owner_refresh_tokens where token_hash = :h) for update"
+                ),
+                {"h": _sha(raw)},
+            )
             rotated = await _rotate(conn, OWNER, raw)
             if rotated is not None and settings.owner_second_step():
                 # a session from before the second step: its owner signs in again, and sets one up

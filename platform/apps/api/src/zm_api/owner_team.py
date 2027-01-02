@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import auth, second_step, secrets, settings, visitor
 from zm_api.context import OwnerCtx, owner_router
-from zm_api.errors import Conflict, NotFound, ServiceUnavailable, UnprocessableContent
+from zm_api.errors import Conflict, NotFound, ServiceUnavailable, Unauthorized, UnprocessableContent
 
 log = logging.getLogger("zm_api.owner_team")
 
@@ -296,7 +296,9 @@ async def change_own_password(
     hashed = await auth._off_loop(auth.hash_password, body.password)
     async with engine.begin() as conn:
         now = await auth._one(conn, auth._OWNER + "id = :id for update", id=owner.owner_id)
-        if had is None or now is None or now["password_hash"] != had["password_hash"]:
+        if now is None or now["status"] != "active":  # switched off while it was hashed
+            raise Unauthorized()
+        if had is None or now["password_hash"] != had["password_hash"]:
             raise Conflict("Your password was changed meanwhile. Sign in again")
         raw = await _set(conn, owner.owner_id, hashed, None)
     auth._set_cookie(response, auth.OWNER, raw)
