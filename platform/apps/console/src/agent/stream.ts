@@ -22,14 +22,16 @@ export type AgentEvent =
   | { event: "error"; data: { message: string; go_on?: boolean; answered?: boolean } } // go_on: the owner may go on, and the next message's go_on (true: past the client's limit); answered: a reply was saved, so the agent will see the message
   | { event: "done"; data: { usage: Usage; budget?: Budget } }; // always the last: the turn's sums
 
-/** `open`: the last entry is the text the current call is still streaming, which `retry` drops. */
-export type Chat = { entries: Entry[]; open: boolean; usage: Usage; last: Usage | null; budget?: Budget };
+/** `readBack`: the agent's last message reads answers back and waits for a yes (issue 689).
+ * `open`: the last entry is the text the current call is still streaming, which `retry` drops. */
+export type Chat = { entries: Entry[]; open: boolean; usage: Usage; last: Usage | null; budget?: Budget; readBack: boolean };
 
 export const EMPTY: Chat = {
   entries: [],
   open: false,
   usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
   last: null,
+  readBack: false,
 };
 
 /** Calls `on` with each event of a text/event-stream body until it ends; rejects if the connection
@@ -74,7 +76,7 @@ export function step(chat: Chat, e: AgentEvent): Chat {
     case "retry":
       return { ...chat, open: false, entries: chat.open ? chat.entries.slice(0, -1) : chat.entries };
     case "change":
-      return add({ kind: "change", ...e.data });
+      return { ...add({ kind: "change", ...e.data }), readBack: false }; // what was read back may have changed
     case "refusal":
       return add({ kind: "refusal", ...e.data });
     case "error":
@@ -84,7 +86,9 @@ export function step(chat: Chat, e: AgentEvent): Chat {
       for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += e.data.usage[k];
       return { ...chat, open: false, usage, last: e.data.usage, budget: e.data.budget };
     }
-    default: // tool_call, and any event a newer API adds
+    case "tool_call":
+      return { ...chat, open: false, readBack: e.data.name === "read_back" };
+    default: // any event a newer API adds
       return { ...chat, open: false };
   }
 }

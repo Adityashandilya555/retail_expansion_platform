@@ -4048,6 +4048,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Setup
+         * @description Where the guided setup is (issue 689), as the assistant's card has it; empty for a client
+         *     nobody guides.
+         */
+        get: operations["get_setup_owner_clients__client_id__draft_setup_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -11737,6 +11758,34 @@ export interface components {
             /** Stage Name */
             stage_name: string;
         };
+        /** SetupItem */
+        SetupItem: {
+            /** Answer */
+            answer: string;
+            /** Ask */
+            ask: string;
+            /** State */
+            state: string;
+        };
+        /** SetupRound */
+        SetupRound: {
+            /** Agreed */
+            agreed: components["schemas"]["SetupItem"][];
+            /** Later */
+            later: components["schemas"]["SetupItem"][];
+            /**
+             * Said
+             * @description In the owner's words, and not agreed yet.
+             */
+            said: components["schemas"]["SetupItem"][];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "settled" | "open" | "waiting";
+            /** Title */
+            title: string;
+        };
         /** SheetIn */
         SheetIn: {
             /** Content */
@@ -12698,6 +12747,12 @@ export interface components {
              * @description In order: the owner's and the agent's texts, each done edit's change chip, refusals.
              */
             entries: (components["schemas"]["Asked"] | components["schemas"]["Said-Output"] | components["schemas"]["Chip"] | components["schemas"]["Refused"])[];
+            /**
+             * Read Back
+             * @description The last reply read answers back and waits for a yes to them (issue 689).
+             * @default false
+             */
+            read_back: boolean;
             /**
              * Running
              * @description Whether a turn is running in it: what it stores until it ends isn't here yet.
@@ -20294,6 +20349,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgMovesOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_setup_owner_clients__client_id__draft_setup_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupRound"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

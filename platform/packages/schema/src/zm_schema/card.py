@@ -41,6 +41,34 @@ def card(doc: Mapping[str, Any], client: str) -> str | None:
     return _fitted(client, found, items, noted, asks)
 
 
+def rounds(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The card for the console (issue 689): each round with what is agreed in it and what was only
+    said, whole. None of them for a client nobody guides."""
+    found = session(doc)
+    if not found.guided:
+        return []
+    items = items_of(doc)
+
+    def of(key: str, *states: str) -> list[dict[str, Any]]:
+        return [
+            {"ask": str(i.get("ask") or k), "answer": str(i.get("answer") or "").strip(),
+             "state": i.get("state", "open")}
+            for k, i in items.items()
+            if round_of(i) == key and i.get("state", "open") in states
+        ]  # fmt: skip
+
+    return [
+        {
+            "title": ROUNDS[key],
+            "state": "settled" if done else "open" if key == found.part else "waiting",
+            "agreed": of(key, *AGREED),
+            "said": [i for i in of(key, "open") if i["answer"]],
+            "later": of(key, "later"),
+        }
+        for key, done in found.settled.items()
+    ]
+
+
 def is_open(item: Mapping[str, Any]) -> bool:
     return item.get("state", "open") == "open"
 

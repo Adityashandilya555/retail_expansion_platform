@@ -482,7 +482,7 @@ def test_the_second_turn_reads_the_first_from_the_cache(
     assert search == {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
     core = [t for t in sent if not t.get("defer_loading")]
     assert [t["name"] for t in core] == [
-        "apply_batch", "get_overview", "next_steps", "set_brief", "undo_change"
+        "apply_batch", "get_overview", "next_steps", "read_back", "set_brief", "undo_change"
     ]  # fmt: skip
     # the API refuses a deferred tool with a breakpoint
     assert [t["name"] for t in sent if "cache_control" in t] == ["undo_change"]
@@ -861,6 +861,22 @@ def test_an_api_error_says_whether_sending_again_can_help(
     said = [run(Fake(e), held, new(chats), "Hi")[0][1]["message"] for e in [refused, *passing]]
     assert said[0] == "The request was refused: prompt too long"
     assert all(s.startswith("The model is unavailable") and "Try again" in s for s in said[1:])
+
+
+def test_a_read_back_waits_for_its_yes_until_the_owner_says_something() -> None:
+    """Issue 689: the console's "Yes, save it" is for this, and for no other question."""
+    rows = [
+        {"at": 1, "role": "user", "content": [text("The CFO approves")]},
+        {"at": 2, "role": "system", "content": "state"},
+        {"at": 3, "role": "assistant", "content": [tool_use("read_back", {"items": ["a"]})]},
+        {"at": 4, "role": "assistant", "content": [text("The CFO approves. Right?")]},
+    ]
+    assert loop.transcript(rows, []).read_back is True
+    rows[2]["content"].append(tool_use("set_brief", {}))  # something was done after it
+    assert loop.transcript(rows, []).read_back is False
+    rows[2]["content"].pop()
+    rows.append({"at": 5, "role": "user", "content": [text("No")]})
+    assert loop.transcript(rows, []).read_back is False
 
 
 def test_a_message_nothing_answered_reads_back_unanswered_unless_it_was_refused(

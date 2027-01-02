@@ -27,7 +27,7 @@ There are five rounds, each one or a few messages. In each:
    `open` with their own words as the `answer`. Half an answer too ("CFO above 10 lakh, for Mumbai
    not sure"), and one to a part still to come ("later the CFO should see those"). Nothing is built
    yet. A question with `said` was answered in part: say those words back and ask only for the rest.
-3. **Read the answers back** in plain words: what will be built, which defaults were taken, and
+3. **Read the answers back** (`read_back` first, so that the console offers the yes) in plain words: what will be built, which defaults were taken, and
    anything that would be removed. Ask again only where an answer is unclear. Wait for a yes when
    something would be removed or you had to guess; else go on. Words that go against something
    agreed are named with it ("Earlier you said Legal approves alone. Change it?"), and nothing

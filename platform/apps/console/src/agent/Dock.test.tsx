@@ -53,6 +53,7 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${AGENT}`]: () => json([]),
     [`POST ${AGENT}`]: async (r) => json({ id: CID, owner_id: OWNER, mode: ((await r.json()) as { mode: string }).mode, started_at: AT }, 201),
     [`GET ${CLIENT}/draft/validate`]: () => json([]),
+    [`GET ${CLIENT}/draft/setup`]: () => json([]),
     [`GET ${CLIENT}/preview/personas`]: () => json(PERSONAS),
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
@@ -517,6 +518,7 @@ test("a dropped stream keeps the turn locked, reading the conversation back with
       { kind: "change", change_id: 1, summary: NOC },
     ],
     usage: { ...USAGE, output_tokens: 900 },
+    read_back: false,
   });
   const reads: Handler[] = [
     () => {
@@ -579,7 +581,7 @@ test("an unanswered message offers to send it again, leaving the message box as 
   dockApi({
     [`GET ${AGENT}`]: () => json([{ id: CID, owner_id: OWNER, mode: "edit", started_at: AT }]),
     [`GET ${AGENT}/${CID}`]: () =>
-      json({ entries: [{ kind: "owner", text: "Add a GST number", unanswered: true }], usage: USAGE, running: false } satisfies Transcript),
+      json({ entries: [{ kind: "owner", text: "Add a GST number", unanswered: true }], usage: USAGE, running: false, read_back: false } satisfies Transcript),
     [`POST ${AGENT}/${CID}/messages`]: async (r) => {
       sent.push(await r.json());
       return turn.response();
@@ -726,6 +728,55 @@ test("the owner sees the client's token limit coming at 80%, and goes on past it
   await goOn();
   await waitFor(() => expect(sent[5]).toEqual({ text: "Go on." }));
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
+});
+
+test("an edit has no setup buttons, though the assistant read something back", async () => {
+  dockApi({
+    [`GET ${AGENT}`]: () => json([{ id: CID, owner_id: OWNER, mode: "edit", started_at: AT, change_request_id: null }]),
+    [`GET ${AGENT}/${CID}`]: () => json({ entries: [{ kind: "agent", text: "You want the CFO out. Right?" }], usage: USAGE, running: false, read_back: true }),
+  });
+  renderDock();
+  await screen.findByRole("option", { name: /^(?!New)/ });
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Conversation" }), CID);
+  expect(await screen.findByText("You want the CFO out. Right?")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Yes, save it" })).toBeNull();
+});
+
+test("a setup shows its rounds, and a read-back is answered with a button (issue 689)", async () => {
+  const words = { ask: "Which approvals are needed only sometimes?", answer: "CFO above 10 lakh, for Mumbai not sure", state: "open" };
+  const round = (title: string, state: string, more: object = {}) => ({ title, state, agreed: [], said: [], later: [], ...more });
+  const sent: unknown[] = [];
+  let down = true;
+  dockApi({
+    [`GET ${CLIENT}/draft/setup`]: () =>
+      down ? ((down = false), problem(503)) : json([round("The thing and the people", "settled", { agreed: [{ ask: "What is one case?", answer: "A Site", state: "answered" }] }), round("The way through", "open", { said: [words] }), round("Screens", "waiting")]),
+    [`GET ${AGENT}`]: () => json([CID, "other"].map((id) => ({ id, owner_id: OWNER, mode: "configure", started_at: AT, change_request_id: null }))),
+    [`GET ${AGENT}/${CID}`]: () => json({ entries: [{ kind: "agent", text: "You said the CFO approves above 10 lakh. Right?" }], usage: USAGE, running: false, read_back: true }),
+    [`GET ${AGENT}/other`]: () => json({ entries: [{ kind: "agent", text: "And for Mumbai?" }], usage: USAGE, running: false, read_back: false }),
+    [`POST ${AGENT}/${CID}/messages`]: async (r) => {
+      sent.push(await r.json());
+      return problem(409, "Busy");
+    },
+  });
+  renderDock();
+  const user = userEvent.setup();
+  await user.click(within((await screen.findByText("Couldn't read where the setup is.")).parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+  const setup = within(await screen.findByRole("region", { name: "Setup" }));
+  expect(setup.getByText("1 said, not agreed yet")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Yes, save it" })).toBeNull(); // nothing was read back in a new chat
+  await user.click(setup.getByRole("button", { name: "Round 2 of 3: The way through" }));
+  expect(await setup.findByText(/"CFO above 10 lakh, for Mumbai not sure"/)).toBeDefined();
+  expect(setup.getByText(/A Site/)).toBeDefined();
+  await expectNoAxeViolations(document.body);
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Conversation" }), "other");
+  expect(await screen.findByText("And for Mumbai?")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Yes, save it" })).toBeNull(); // it still asks for something
+  await user.selectOptions(screen.getByRole("combobox", { name: "Conversation" }), CID);
+  await user.click(await screen.findByRole("button", { name: "Change something" }));
+  expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("Change this: ");
+  await user.click(screen.getByRole("button", { name: "Yes, save it" }));
+  await waitFor(() => expect(sent).toEqual([{ text: "Yes, save it." }]));
 });
 
 test("the conversation list opens a stored conversation; the mode toggle starts a new one in that mode", async () => {

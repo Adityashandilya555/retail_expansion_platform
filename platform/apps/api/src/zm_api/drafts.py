@@ -58,6 +58,7 @@ from zm_schema import (
     semantics,
     validate,
 )
+from zm_schema.card import rounds
 from zm_schema.errors import join
 from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Backdrop, Decision, FieldType, ForEachBlock, Parallel, RuleStep
@@ -1049,6 +1050,36 @@ async def get_live(ctx: OwnedClient) -> LiveOut | None:
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
     return live and LiveOut(version=live.version, workflow=live.workflow)
+
+
+class SetupItem(BaseModel):
+    ask: str
+    answer: str
+    state: str
+
+
+class SetupRound(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    title: str
+    state: Literal["settled", "open", "waiting"]
+    agreed: list[SetupItem]
+    said: list[SetupItem]
+    """In the owner's words, and not agreed yet."""
+    later: list[SetupItem]
+
+
+@routes.get(DRAFT + "/setup")
+async def get_setup(ctx: OwnedClient) -> list[SetupRound]:
+    """Where the guided setup is (issue 689), as the assistant's card has it; empty for a client
+    nobody guides."""
+    async with ctx.db.connect() as conn:
+        doc, _ = await read(conn)
+    try:
+        doc = upgrade(doc)
+    except SchemaVersionError:
+        return []
+    return [SetupRound(**r) for r in rounds(doc)]
 
 
 @routes.get(DRAFT + "/validate")

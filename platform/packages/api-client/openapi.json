@@ -15649,6 +15649,77 @@
         "title": "SettledOut",
         "type": "object"
       },
+      "SetupItem": {
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "ask": {
+            "title": "Ask",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ask",
+          "answer",
+          "state"
+        ],
+        "title": "SetupItem",
+        "type": "object"
+      },
+      "SetupRound": {
+        "properties": {
+          "agreed": {
+            "items": {
+              "$ref": "#/components/schemas/SetupItem"
+            },
+            "title": "Agreed",
+            "type": "array"
+          },
+          "later": {
+            "items": {
+              "$ref": "#/components/schemas/SetupItem"
+            },
+            "title": "Later",
+            "type": "array"
+          },
+          "said": {
+            "description": "In the owner's words, and not agreed yet.",
+            "items": {
+              "$ref": "#/components/schemas/SetupItem"
+            },
+            "title": "Said",
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "settled",
+              "open",
+              "waiting"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "state",
+          "agreed",
+          "said",
+          "later"
+        ],
+        "title": "SetupRound",
+        "type": "object"
+      },
       "SheetIn": {
         "properties": {
           "content": {
@@ -17744,6 +17815,12 @@
             },
             "title": "Entries",
             "type": "array"
+          },
+          "read_back": {
+            "default": false,
+            "description": "The last reply read answers back and waits for a yes to them (issue 689).",
+            "title": "Read Back",
+            "type": "boolean"
           },
           "running": {
             "description": "Whether a turn is running in it: what it stores until it ends isn't here yet.",
@@ -30147,6 +30224,54 @@
           }
         },
         "summary": "Draft Moves",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/setup": {
+      "get": {
+        "description": "Where the guided setup is (issue 689), as the assistant's card has it; empty for a client\nnobody guides.",
+        "operationId": "get_setup_owner_clients__client_id__draft_setup_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SetupRound"
+                  },
+                  "title": "Response Get Setup Owner Clients  Client Id  Draft Setup Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Setup",
         "tags": [
           "owner"
         ]
