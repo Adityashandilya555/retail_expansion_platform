@@ -17,7 +17,8 @@ import psycopg
 import pytest
 import respx
 import sentry_sdk
-from pydantic import BaseModel
+from fastapi.exceptions import ResponseValidationError
+from pydantic import BaseModel, field_serializer
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
@@ -70,9 +71,29 @@ def fetched() -> None:
     httpx.Response(404, request=httpx.Request("GET", url)).raise_for_status()
 
 
+def written_out() -> None:
+    """Pydantic's other errors have no list of places, and may quote a value all the same."""
+
+    class Form(BaseModel):
+        amount: str
+
+        @field_serializer("amount")
+        def rounded(self, amount: str) -> str:
+            raise ValueError(f"not a number: {amount}")
+
+    Form(amount=TYPED).model_dump_json()
+
+
+def answered() -> None:
+    wrong = {"type": "int_parsing", "loc": ("response", "amount"), "msg": "no", "input": TYPED}
+    raise ResponseValidationError([wrong])
+
+
 SAID: list[tuple[Callable[[], None], str]] = [
     (saved, "IntegrityError: Refused, SQLSTATE 23505, constraint users_email_key, table users"),
     (checked, "ValidationError: 1 invalid: amount (int_parsing)"),
+    (written_out, "PydanticSerializationError: its text is left out"),
+    (answered, "ResponseValidationError: 1 invalid: response.amount (int_parsing)"),
     (fits, "ValidationError: type at $.amount"),
     (fetched, "HTTPStatusError: GET x.supabase.co answered 404"),
 ]

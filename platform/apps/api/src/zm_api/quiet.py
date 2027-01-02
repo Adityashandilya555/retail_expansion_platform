@@ -53,8 +53,10 @@ def instead(exc: BaseException) -> str | None:
         return None if getattr(exc, "sqlstate", None) is None else _database(exc)
     if _from(exc, "asyncpg", "psycopg") or hasattr(exc, "orig") or _adapted(exc):
         return _database(exc)
-    if _from(exc, "pydantic_core") or type(exc).__name__ == "RequestValidationError":
+    if _from(exc, "pydantic_core", "fastapi") and hasattr(exc, "errors"):
         return _places(exc)
+    if _from(exc, "pydantic_core"):  # of writing a model out: it has no places, only a text
+        return LEFT_OUT
     if _from(exc, "jsonschema"):
         return f"{getattr(exc, 'validator', None)} at {getattr(exc, 'json_path', '$')}"
     if _from(exc, "httpx", "httpx2") and hasattr(exc, "response"):
