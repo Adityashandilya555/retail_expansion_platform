@@ -28,9 +28,9 @@ class Gone:
         self.us, self.slug = us, f"gone-{uuid.uuid4().hex[:8]}"
         [row] = sql(
             "insert into platform.clients (slug, name, workspace_code, template_key, status, stage)"
-            " values (:s, 'Example Retail', :s, 'qsr', cast(:st as platform.client_status),"
+            " values (:s, 'Example Retail', :w, 'qsr', cast(:st as platform.client_status),"
             " cast(:stage as platform.client_stage)) returning id",
-            s=self.slug, st=status, stage=stage,
+            s=self.slug, w=self.slug, st=status, stage=stage,
         )  # fmt: skip
         self.id = row["id"]
 
