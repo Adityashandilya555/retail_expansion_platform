@@ -8,6 +8,7 @@ import httpx
 import pytest
 import respx
 
+from zm_api import logs
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonClient, OperatonError, variables
 
@@ -311,7 +312,27 @@ def test_every_call_logs_op_status_and_latency(
         ("get_task", 500, "pilot-local", "WARNING"),
     ]
     assert all(isinstance(r.ms, float) for r in records)
-    assert records[1].error == "ProcessEngineException: db down"
+    assert records[1].error == "ProcessEngineException, answered 500"
+
+
+@respx.mock
+def test_what_the_engine_says_is_never_logged(
+    op: OperatonClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 703: it can quote what someone typed. Who shows it to an owner still has it."""
+    caplog.set_level(logging.INFO)
+    said = "Invalid value 'asha@example.com' for clause with type 'integer'"
+    respx.get(f"{BASE}/task/t3").respond(
+        500, json={"type": "RestException", "message": said, "code": 7}
+    )
+    with pytest.raises(OperatonError) as err:
+        run(op.get_task("t3"))
+    logging.getLogger("zm_api.test").error("refused: %s", err.value, exc_info=err.value)
+    lines = [logs.JsonFormatter().format(r) for r in caplog.records]
+    assert "asha" not in "".join(lines)
+    assert json.loads(lines[0])["error"] == "RestException, answered 500, code 7"
+    assert err.value.fault == "RestException, answered 500, code 7"
+    assert err.value.upstream_message == said
 
 
 # Bodies as operaton/operaton:2.1.5 answered them for ids that don't exist (probed 2026-10-20).

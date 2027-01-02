@@ -197,6 +197,10 @@ def test_every_engine_goes_through_db_tls() -> None:
     files = [*SRC.rglob("*.py"), *(platform / "apps/api/alembic").rglob("*.py")]
     made = {f.name for f in files if re.search(r"\bcreate_async_engine\(", f.read_text())}
     assert made == {"db_tls.py", "agent_eval.py"}
+    for f in files:  # nor does any quote what it was saving when it fails (issue 703)
+        for call in re.findall(r"\bcreate_async_engine\((?:[^()]|\([^()]*\))*\)", f.read_text()):
+            assert "hide_parameters=True" in call, f
+    assert db_tls.engine("postgresql+asyncpg://u@localhost/x").sync_engine.hide_parameters
     worker = [*(platform / "apps/worker/src").rglob("*.py")]
     for f in worker:
         for call in re.findall(r"psycopg\.connect\(\s*(\w+)", f.read_text()):

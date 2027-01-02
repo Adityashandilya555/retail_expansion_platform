@@ -597,7 +597,9 @@ class Vault:
         host = urlsplit(dsn).hostname
         if host not in LOCAL:
             raise SystemExit(f"zm-agent-eval resets the draft: the vault must be local, not {host}")
-        self.engine = create_async_engine(dsn.replace("postgresql://", "postgresql+asyncpg://", 1))
+        self.engine = create_async_engine(
+            dsn.replace("postgresql://", "postgresql+asyncpg://", 1), hide_parameters=True
+        )
         self.since: datetime | None = None  # the last reset: proofs count from here (`checks`)
 
     async def saved(self) -> tuple[str, str | None]:

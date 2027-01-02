@@ -1081,7 +1081,7 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
         except OperatonError as e:
             if e.upstream_status is None:
                 raise
-            _log.error("%s can't be let on at %s: %s", case.code, p.point, e.upstream_message)
+            _log.error("%s can't be let on at %s: %s", case.code, p.point, e.fault)
     return opened
 
 
@@ -1122,7 +1122,7 @@ async def let_past(
         except OperatonError as e:
             if e.upstream_status is None:
                 raise
-            _log.error("%s can't be let on to move: %s", code, e.upstream_message)
+            _log.error("%s can't be let on to move: %s", code, e.fault)
     return done
 
 

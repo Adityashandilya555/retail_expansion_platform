@@ -65,6 +65,7 @@ from zm_api import (
     missing_details,
     one_value,
     org_moves,
+    quiet,
     reassign,
     recheck,
     releases,
@@ -1720,7 +1721,7 @@ async def reopen_stage(ctx: ClientContext, by: UUID, code: str, stage: str, reas
     except ApiError as e:
         return f"Not reopened: {e.detail or e}"
     except Exception as e:  # a transport error: say so, the next cases still run
-        log.warning("reopen failed", extra={"code": code, "error": repr(e)})
+        log.warning("reopen failed", extra={"code": code, "error": quiet.named(e)})
         return "Not reopened: the process engine didn't answer; reopen it by hand"
 
 
@@ -2257,7 +2258,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
                         "%s: the move to v%s couldn't tell the engine all it brings: %s",
                         r.code,
                         new.version,
-                        e.upstream_message,
+                        e.fault,
                     )
                 except NotFound:  # it ended meanwhile
                     pass
