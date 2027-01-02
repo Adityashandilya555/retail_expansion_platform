@@ -578,7 +578,7 @@ def _stopped(wf: WorkflowV1, flow: Flow) -> dict[_Ended, list[str]]:
     of = {
         s.id: _department(stage, s)
         for stage in flat_stage_models(wf, flow)
-        for s in _walk(stage.tasks)
+        for s in [*_walk(stage.tasks), *(w.then.add_step for w in stage.watch)]
         if isinstance(s, Task)
     }
     out: dict[str, tuple[_Ended, dict[str, None]]] = {}
