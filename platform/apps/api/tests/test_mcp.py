@@ -614,6 +614,9 @@ def test_a_client_is_found_by_its_name_slug_or_id() -> None:
     assert str(SHOPS[2]["id"]) in _which("twin-b", SHOPS) and "More" not in _which("twin-b", SHOPS)
     two = _which("Twin", SHOPS)
     assert "More than one client" in two and "twin-a" in two and "twin-b" in two
+    # one's slug is another's name: both are offered
+    mixed = [{**SHOPS[1], "slug": "twin"}, {**SHOPS[2], "name": "TWIN"}]
+    assert "More than one client" in _which("twin", mixed)
     none = _which("Nobody", SHOPS)
     assert "No client is called 'Nobody'" in none and "Example Retail" in none
     setting = _which("", SHOPS)

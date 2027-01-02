@@ -7891,6 +7891,6 @@ async def _call(
         now = (await _draft(ctx))[0]
         if then := _next(now):
             done["next"] = then
-        if began is not None and session(now).part != began:
+        if began is not None and session(now).settled.get(began):  # not one gone back to
             done["round_over"] = ROUNDS[began]  # the chat so far may be left out (`agent.loop`)
     return done
