@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from zm_schema.approvals import role_name
-from zm_schema.models import Decision, ForEachBlock, Parallel, RuleStep, Task, WorkflowV1
+from zm_schema.models import Decision, ForEachBlock, Parallel, RuleStep, Stage, Task, WorkflowV1
 from zm_schema.reach import CLOSE, END, Node, _Graph, _Reach, _Unit, _walk
 from zm_schema.semantics import stage_tasks
 
@@ -32,6 +32,10 @@ def unreached(doc: Mapping[str, Any]) -> list[Unreached]:
     """One for each reason, in the document's order; none while the draft can't be read."""
     try:
         wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+        for stages in [f.stages for f in [*wf.flows, *wf.subflows.values()]]:
+            for stage in stages:
+                if isinstance(stage, Stage) and stage.if_not_met == "wait":
+                    stage.run_if = None  # a person may start it, whatever its rule says
         reach = _Reach(wf)
         return [one for u in reach.units for one in _of_stage(wf, reach, u)]
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
@@ -44,8 +48,6 @@ def _of_stage(wf: WorkflowV1, reach: _Reach, u: _Unit) -> Iterator[Unreached]:
         return
     at = {t.id: path for t, path, _ in stage_tasks(u.stage, u.at)}
     runs, _ = reach._run(u)
-    if not runs and u.stage.if_not_met == "wait":
-        return  # a person may start it all the same, and then no value is ruled out
     if not runs:
         yield _said(wf, u, [(s, False) for s in steps], (("stage", u.stage.key),), at)
         return
