@@ -5706,7 +5706,9 @@ def _open_part(found: Doc) -> str:
     n, part = next((n, p) for n, p in enumerate(found["parts"], 1) if p["state"] == "open")
     said = f"Setup is at round {n} of {len(found['parts'])}, {part['title']}"
     asks = len(found["ask"])
-    return f"{said}: ask its {asks} questions (`session.ask`) in one message" if asks else said
+    if not asks:
+        return said
+    return f"{said}: ask its {asks} questions (`session.ask`), at most five in a message"
 
 
 SCRIPTS = 40
@@ -7836,10 +7838,14 @@ async def _call(
                 _no_reserved(doc, drafts._apply(doc, patch))
             return patch
 
+        began: str | None = None
         checked = [op for op in _ops_of(name, tool, a) if op.tool.check is not None]
         notes: list[str] = []
 
         async def check(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+            nonlocal began
+            if name in ("set_brief", "apply_batch") and (at := session(before)).guided:
+                began = at.part
             # a change request's flow was asked for by a client that has its cases
             if change_request_id is None and name != "load_template":
                 await _object_first(conn, before, after)
@@ -7882,6 +7888,9 @@ async def _call(
         "change_id": change.id,
     }
     if ctx.working is None and name in ("set_brief", "apply_batch"):
-        if then := _next((await _draft(ctx))[0]):
+        now = (await _draft(ctx))[0]
+        if then := _next(now):
             done["next"] = then
+        if began is not None and session(now).settled.get(began):  # not one gone back to
+            done["round_over"] = ROUNDS[began]  # the chat so far may be left out (`agent.loop`)
     return done

@@ -205,6 +205,10 @@ def _told(rows: list[Doc]) -> bool:
 
 CARD = "The setup's card, from the saved draft:\n"
 SAME_CARD = "The setup's card is as it was last given above."
+NEW_CHAT = (
+    'This chat is new, and nothing was read back in it: a "yes" agrees to nothing yet. Say where'
+    " the setup is and what was said and isn't agreed, then ask one thing."
+)
 
 
 def _card_given(rows: list[Doc]) -> str | None:
@@ -274,6 +278,11 @@ def _state(
         told = cr_review.recall(request) if _told(seen) else cr_review.describe(request)
         said += f"\n\n{told}"
     elif mode == "configure" and (now := card(current, client)) is not None:
+        said += (
+            ""
+            if any(r["role"] == "assistant" and r["content"] for r in rows)
+            else (f"\n\n{NEW_CHAT}")
+        )
         said += f"\n\n{SAME_CARD if _card_given(seen) == now else CARD + now}"
     return {"role": "system", "content": said}
 
@@ -554,11 +563,27 @@ def _sent() -> str:
     return hashlib.sha256(sent.encode()).hexdigest()[:16]
 
 
+def _round_over(rows: list[Doc]) -> int:
+    """Where the turn begins that settled the setup's latest round (issue 689): what was said
+    before it is in the draft and on the card. That turn stays, whole: it asks what the owner
+    answers now."""
+    begins = over = 0
+    for i, r in enumerate(rows):
+        if r["content"] is None or r["role"] != "user":
+            continue
+        if _opens(r):
+            begins = i
+        elif any("round_over" in json.loads(b["content"]) for b in r["content"]):
+            over = begins
+    return over
+
+
 def _history(rows: list[Doc]) -> tuple[int, int]:
     """Where a new turn's history begins (`since`) and up to which row its thinking is left out
     (`cut`). Both stay as the last call had them until its prompt passed HISTORY, or what it left is
     too long to read (that call was refused); then only the latest turns stay, whole but for their
     thinking, which the API ties to every message before it and would refuse without them. When a
+    round of the setup is settled, the turns before go as well (`_round_over`). When a
     release changed the rules or tools since the last call (`_sent`), that breaks the tie too: every
     turn stays, and only the thinking so far goes."""
     calls = [r["usage"] for r in rows if r["role"] == "assistant" and r.get("usage")]
@@ -570,6 +595,8 @@ def _history(rows: list[Doc]) -> tuple[int, int]:
 
     last = calls[-1]
     since = last.get("since", 0)
+    if (over := _round_over(rows)) > since:
+        return over, len(rows)
     if _prompt(last) <= HISTORY and size(since) <= READABLE:
         return since, last["cut"] if last.get("sent") == _sent() else len(rows)
     opens = [i for i, r in enumerate(rows) if r["content"] is not None and _opens(r)]

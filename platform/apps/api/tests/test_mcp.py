@@ -271,6 +271,7 @@ def test_the_instructions_keep_the_method_and_say_never_publish() -> None:
     # Claude Code cuts a server's instructions at about 4,096 characters: where the procedure is
     # (#353), the brief's parts and the modelling rules (#229) come before that
     for rule in ("`get_procedure` first", "call it again", "`session.ask`",
+                 "One topic a message", "read-back in this chat", "only after its tool's `ok`",
                  "one department at a time",
                  "Model it this way", "Prove it before"):  # fmt: skip
         assert rule in said[:4096], rule
@@ -549,43 +550,86 @@ async def test_revoke_by_id_prefix_needs_exactly_one_match(owner: Owner) -> None
 
 
 async def test_prompts_list_has_build_client_and_change_flow_each_starting_with_next_steps(
-    app,
+    app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def none(_conn: Any) -> list[Any]:
+        return []
+
     async with mcp_client(app, GOOD) as client:
         listed = {p.name: p for p in (await client.list_prompts()).prompts}
         assert set(listed) == {"build_client", "change_flow"}
         assert {a.name: a.required for a in listed["build_client"].arguments or []} == {
-            "client_id": True,
+            "client": False,
             "brief": False,
         }
+        monkeypatch.setattr(app.state.platform, "engine", engine_of(SHOPS))
+        monkeypatch.setattr(client_setup, "proposed_clients", none)
         got = await client.get_prompt(
-            "build_client", {"client_id": CLIENT, "brief": "Store launches for 40 cafés"}
+            "build_client", {"client": "example retail", "brief": "Store launches for 40 cafés"}
         )
         changed = await client.get_prompt(
-            "change_flow", {"client_id": CLIENT, "change": "Add a Fire NOC"}
+            "change_flow", {"client_id": str(SHOPS[0]["id"]), "change": "Add a Fire NOC"}
         )
     [message] = got.messages
     text = message.content.text  # type: ignore[union-attr]
     assert message.role == "user"
-    # issue 229: the one procedure first, then every part of the brief in order, to Release
-    assert text.index("1. Read the procedure") < text.index("2. Call `next_steps`")
-    assert f"version {procedure.version()}" in text
+    assert text.index("Call `next_steps` and follow its `card`") > 0  # starts and resumes alike
+    assert f"version {procedure.version()}" in text and len(text) < 1200
     order = [text.index(title.lower()) for title in ROUNDS.values()]
-    assert order == sorted(order) and "`session.ask` in one message" in text
-    assert text.index("`check_publish`") < text.index("7. Rehearse") < text.index("8. Release")
-    assert CLIENT in text and "Store launches for 40 cafés" in text
+    assert order == sorted(order)
+    assert f"for Example Retail: pass `{SHOPS[0]['id']}`" in text  # issue 689
+    assert "Store launches for 40 cafés" in text
     assert "until `phase` is null" in text
     said = changed.messages[0].content.text  # type: ignore[union-attr]
     assert said.startswith("Make a change") and "1. Call `next_steps` first" in said
-    assert "Add a Fire NOC" in said
+    assert "Add a Fire NOC" in said and f"pass `{SHOPS[0]['id']}`" in said
+
+
+SHOPS: list[dict[str, Any]] = [
+    {"id": uuid.UUID(int=1), "name": "Example Retail", "slug": "example", "stage": "rehearsal"},
+    {"id": uuid.UUID(int=2), "name": "Twin", "slug": "twin-a", "stage": "rehearsal"},
+    {"id": uuid.UUID(int=3), "name": "Twin", "slug": "twin-b", "stage": "live"},
+]
+
+
+def engine_of(rows: list[dict[str, Any]]) -> Any:
+    class Engine:
+        @asynccontextmanager
+        async def connect(self) -> AsyncIterator[Any]:
+            async def execute(_sql: Any) -> Any:
+                mapped = [{**r, "status": "ready"} for r in rows]
+                return SimpleNamespace(mappings=lambda: mapped, scalars=lambda: iter(()))
+
+            yield SimpleNamespace(execute=execute)
+
+    return Engine
+
+
+def test_a_client_is_found_by_its_name_slug_or_id() -> None:
+    """Issue 689: two of one name are both offered, and without one, those being set up."""
+    from zm_api.mcp_prompts import _which
+
+    for asked in ("Example Retail", " example retail ", "EXAMPLE", str(SHOPS[0]["id"])):
+        assert _which(asked, SHOPS).startswith(f" for Example Retail: pass `{SHOPS[0]['id']}`")
+    assert str(SHOPS[2]["id"]) in _which("twin-b", SHOPS) and "More" not in _which("twin-b", SHOPS)
+    two = _which("Twin", SHOPS)
+    assert "More than one client" in two and "twin-a" in two and "twin-b" in two
+    # one's slug is another's name: both are offered
+    mixed = [{**SHOPS[1], "slug": "twin"}, {**SHOPS[2], "name": "TWIN"}]
+    assert "More than one client" in _which("twin", mixed)
+    none = _which("Nobody", SHOPS)
+    assert "No client is called 'Nobody'" in none and "Example Retail" in none
+    setting = _which("", SHOPS)
+    assert "twin-a" in setting and "twin-b" not in setting  # live already
+    assert "None is being set up now" in _which("", [])
 
 
 async def test_a_prompt_without_its_required_argument_is_refused(app) -> None:
     from mcp.shared.exceptions import MCPError
 
     async with mcp_client(app, GOOD) as client:
-        with pytest.raises(MCPError, match="needs client_id"):
-            await client.get_prompt("build_client", {})
+        with pytest.raises(MCPError, match="needs client"):
+            await client.get_prompt("change_flow", {"change": "x"})
         with pytest.raises(MCPError, match="No prompt"):
             await client.get_prompt("publish", {"client_id": CLIENT})
 
