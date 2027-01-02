@@ -88,6 +88,7 @@ from zm_schema import (
     process,
 )
 from zm_schema import approvals as policy
+from zm_schema import pages
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import (
     blocks_in,
@@ -1913,6 +1914,16 @@ class BlockName(_Args):
 class PageRef(_Args):
     page: str
     """Page key, from get_overview."""
+
+
+class PageWanted(_Args):
+    page: Literal["my_day", "department", "overview", "late", "find"] | None
+    """my_day: Home. department: a department's own. overview: all in figures, for managers.
+    late: what is overdue. find: look one up. null = the one that fits `department`, else Home."""
+    department: str | None
+    """Whose page it is: a department key, from get_overview."""
+    flow: str | None
+    """A flow's key; null = the first one, or the first the department has a stage in."""
 
 
 class TabIn(_Args):
@@ -5599,6 +5610,15 @@ async def list_layouts(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Layouts", list(catalogue.load()["layouts"].values()))
 
 
+async def suggest_page(ctx: ClientContext, a: PageWanted) -> Result:
+    doc, sha = await _draft(ctx)
+    try:
+        found = pages.suggest(doc, a.page, a.department, a.flow)
+    except pages.CantSuggest as e:
+        raise UnprocessableContent(str(e)) from None
+    return _ok(f"A suggestion: {found['title']}", found, draft_sha256=sha)
+
+
 @cache
 def recipes() -> str:
     """The prompt's Pages section: how blocks go together into a page. It comes with the blocks,
@@ -7279,6 +7299,14 @@ TOOLS: dict[str, Tool] = {
         " and what a page of the layout needs (`requires`).",
         NoArgs,
         read=list_layouts,
+    ),
+    "suggest_page": Tool(
+        "Which page to build and of what, filled from this draft: its blocks with their props and a"
+        " reason for each, what was left out and why, what belongs under Mine, Department and All,"
+        " and up to two other pages. It changes nothing: say the reasons to the owner, then build"
+        " `page` with set_page and place_block, or what they want instead.",
+        PageWanted,
+        read=suggest_page,
     ),
     "list_blocks": Tool(
         "The blocks a page can show: what each is and where it goes (`goes_in`: each layout's"

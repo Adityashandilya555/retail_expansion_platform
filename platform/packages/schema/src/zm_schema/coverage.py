@@ -95,6 +95,7 @@ RULES: dict[str, Rule] = {
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    "page_reads": Rule(6, "Pages that are hard to read"),
     # issue 644: one a rule may go by and nobody is asked about; the others only advise
     "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
     "paths_proved": Rule(7, "Paths not proved", "release"),
@@ -222,6 +223,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_feature_places(doc),
         *_department_pages(doc),
         *_home_hero(doc),
+        *_page_reads(doc),
         *_central_objects(doc),
         *_flow_statuses(doc),
         *_flow_exits(doc),
@@ -440,6 +442,59 @@ def _home_hero(doc: Doc) -> Iterator[Gap]:
                 f"KPI '{key}' is computed but no tile shows it",
                 "place_block",
             )
+
+
+HERO_MOST = 4
+WIDE = 5
+"""Columns from which a table needs the whole page."""
+
+
+def _wide(props: Mapping[str, Any]) -> bool:
+    """A list that opens as a table of many columns; without `columns` it shows its own six."""
+    opens = props.get("view") or next(iter(_list(props.get("views"))), "table")
+    columns = _list(props.get("columns"))
+    return opens == "table" and (not columns or len(columns) >= WIDE)
+
+
+def _page_reads(doc: Doc) -> Iterator[Gap]:
+    """`page_reads` (issue 731): a hero of more than four figures, a wide table squeezed beside a
+    side column, and a figure that is on the page twice."""
+    for pi, page in _pages(doc):
+        regions = _dict(page.get("regions"))
+        if page.get("layout") != "standard":
+            continue
+        name, at = f"page '{page.get('key')}'", join("apps.pages", pi)
+        in_hero = [b for b in _list(regions.get("hero")) if isinstance(b, Mapping)]
+        tiles = sum(len(_list(_props(b).get("tiles"))) for b in in_hero)
+        if tiles > HERO_MOST:
+            message = (
+                f"{name} has {tiles} figures at its top: keep the {HERO_MOST} that matter most, and"
+                " put the others in a strip of their own in main"
+            )
+            yield Gap("page_reads", "warning", at, message, "update_block")
+        if _list(regions.get("aside")):
+            for block in _list(regions.get("main")):
+                if isinstance(block, Mapping) and block.get("block") == "case_table":
+                    if _wide(_props(block)):
+                        message = (
+                            f"{name} has a wide table beside its side column, which squeezes it:"
+                            " put the table in below"
+                        )
+                        yield Gap("page_reads", "warning", at, message, "place_block")
+                        break
+        seen: set[str] = set()
+        for _, block in _blocks(page):
+            props = _props(block)
+            for tile in _list(props.get("tiles")):
+                asks = {k: v for k, v in _dict(tile).items() if k in ("kind", "stage", "kpi")}
+                # what waits for a person is the same whatever the flow of its strip
+                flow = None if asks.get("kind") in ("kpi", "awaiting_me") else props.get("flow")
+                one = json.dumps([asks, flow], sort_keys=True)
+                if one in seen:
+                    what = asks.get("kpi") or asks.get("stage") or asks.get("kind")
+                    message = f"{name} shows the figure '{what}' twice: take one of them off"
+                    yield Gap("page_reads", "warning", at, message, "update_block")
+                seen.add(one)
 
 
 def _sets_status(value: Any) -> bool:

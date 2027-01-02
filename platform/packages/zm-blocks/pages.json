@@ -1,0 +1,67 @@
+{
+  "comment": "The five pages the assistant suggests from (issue 731). Each slot is one block and why it is there. A value of \"$name\" is filled from the client's draft by zm_schema.pages; a slot whose value the draft can't fill is left out, and said so.",
+  "pages": [
+    {
+      "key": "my_day",
+      "title": "My day",
+      "for": "Everyone, as Home",
+      "question": "What waits for me, and how is the whole doing?",
+      "slots": [
+        { "region": "hero", "block": "welcome_hero", "props": { "flow": "$flow", "start": true, "find": true, "tiles": "$home_tiles" }, "why": "Starting a case and finding one are what most people open the app for; up to four figures say how the whole is doing." },
+        { "region": "main", "block": "task_inbox", "props": { "scope": "mine", "view": "cards" }, "why": "The steps that wait for this person, the most urgent first." },
+        { "region": "main", "block": "trend_chart", "props": { "flow": "$flow", "measure": "$trend" }, "why": "Whether more gets done than some months ago." },
+        { "region": "aside", "block": "stage_pipeline", "props": { "flow": "$flow" }, "why": "Where the open cases are now, in one look." }
+      ],
+      "scopes": { "mine": "The work list and “waiting for me”.", "department": "Nothing: each department has a page of its own.", "all": "The other figures, the chart and the stages." }
+    },
+    {
+      "key": "department",
+      "title": "A department's page",
+      "for": "The people of one department",
+      "question": "What does our department have to do, and which cases are with us?",
+      "needs_department": true,
+      "slots": [
+        { "region": "hero", "block": "kpi_strip", "props": { "flow": "$flow", "tiles": "$department_tiles" }, "why": "How many cases stand in each of its stages, and how many wait for the person." },
+        { "region": "main", "block": "task_inbox", "props": { "scope": "team", "flow": "$flow" }, "why": "The team's open steps, so that somebody takes the ones nobody has." },
+        { "region": "aside", "block": "stage_pipeline", "props": { "flow": "$flow" }, "why": "What is on its way to this department, and where it goes next." },
+        { "region": "below", "block": "case_table", "props": { "flow": "$flow", "stages": "$stages", "columns": "$columns", "views": ["table", "cards"] }, "why": "The cases in its stages, with who has each; across the page, since it has many columns." }
+      ],
+      "scopes": { "mine": "“Waiting for me”.", "department": "The work list, the stage figures and the list.", "all": "The stages of the whole flow." }
+    },
+    {
+      "key": "overview",
+      "title": "The whole in figures",
+      "for": "Management and client admins",
+      "question": "How are we doing, and where does it get stuck?",
+      "slots": [
+        { "region": "hero", "block": "kpi_strip", "props": { "flow": "$flow", "tiles": "$figures" }, "why": "The client's own figures, four at most: with more, none is read." },
+        { "region": "main", "block": "trend_chart", "props": { "flow": "$flow", "measure": "$trend" }, "why": "The same, month by month." },
+        { "region": "aside", "block": "case_chart", "props": { "flow": "$flow", "design": "ranked", "by": "stage", "count": "open" }, "why": "The stages with the most open cases first: where it gets stuck." },
+        { "region": "below", "block": "case_table", "props": { "flow": "$flow", "columns": "$columns", "views": ["table", "cards"] }, "why": "The cases behind the figures: pressing a figure filters this list." }
+      ],
+      "scopes": { "mine": "Nothing.", "department": "Nothing.", "all": "All of it." }
+    },
+    {
+      "key": "late",
+      "title": "What is late",
+      "for": "Whoever follows up",
+      "question": "Which cases and steps are late, and who has them?",
+      "slots": [
+        { "region": "hero", "block": "kpi_strip", "props": { "flow": "$flow", "tiles": "$late_tiles" }, "why": "How many are late, beside how many are open at all." },
+        { "region": "main", "block": "case_table", "props": { "flow": "$flow", "tabs": [{ "kind": "overdue" }, { "kind": "open_cases" }], "columns": "$late_columns", "view": "table" }, "why": "The late cases first, with their age and who has each open step." }
+      ],
+      "scopes": { "mine": "Nothing.", "department": "Nothing.", "all": "All of it." }
+    },
+    {
+      "key": "find",
+      "title": "Find a case",
+      "for": "Everyone who looks cases up",
+      "question": "Where is this case, and who has it?",
+      "slots": [
+        { "region": "hero", "block": "kpi_strip", "props": { "flow": "$flow", "tiles": "$find_tiles" }, "why": "Pressing a figure filters the list." },
+        { "region": "main", "block": "case_table", "props": { "flow": "$flow", "columns": "$columns", "filters": "$filters", "views": ["table", "cards"] }, "why": "Every case the person may see, with the details people ask for and filters on those with fixed answers." }
+      ],
+      "scopes": { "mine": "“Waiting for me”.", "department": "Nothing.", "all": "The list and the other figures." }
+    }
+  ]
+}
