@@ -1,12 +1,16 @@
-"""Act on many running cases at once (issue 248): hold or resume every case a filter selects, and
-broadcast a step to them.
+"""Act on many running cases at once (issue 248): hold or resume the cases a client admin ticked,
+and broadcast a step to them.
 
 A filter is a flow, optionally a stage of it (the case is in it now) and values of its start form's
-fields (e.g. `city = Bengaluru`). The API selects the cases from its own tables: `app.cases` by
-flow, then each field's latest value in `app.case_values`; the stage is the engine's to say (a case
-is in it while that stage's process instance runs).
+fields (e.g. `city = Bengaluru`). `matching` lists the open cases it selects: which are open, and in
+the stage, is the engine's to say (the main process, and that stage's, runs); the flow and each
+field's latest value come from `app.cases` and `app.case_values`.
 
-Bulk hold is issue 220's single hold for each selected case, `AT_ONCE` at a time: its main and
+A client admin's action names its cases (issue 698): the codes they were shown and ticked, at most
+`MAX_CASES`, never a filter. A case that came in since is not touched, and each named one is checked
+again: one of another flow, or that left the stage, is in `skipped`, with why.
+
+Bulk hold is issue 220's single hold for each named case, `AT_ONCE` at a time: its main and
 stage instances are found by its code and suspended (suspending the main instance doesn't suspend
 the stages it called), listed again for a stage that started meanwhile, and put back if any call
 fails; `case_on_hold` is set on the main instance and an `app.case_controls` row records the
@@ -17,17 +21,17 @@ for resume), ended, closing or refused by the engine is in `skipped`, with why. 
 that ended or started meanwhile, would leave a case held or reported held wrongly.)
 
 A broadcast opens the flow's broadcast step in each case that is in one of its stages. With no
-filter it is one `POST /message` with `all` per stage (as a signal, it reaches every waiting
-instance; a message keeps one copy of the step per stage process, since an event subprocess takes
-one start event, BpmnParse.parseScopeStartEvent); with a filter, a message to each selected case
-by its code. Each case reached gets an `app.case_broadcasts` row with the actor: a client admin,
-or the owner from the console.
+filter (the owner's, from the console) it is one `POST /message` with `all` per stage (as a signal,
+it reaches every waiting instance; a message keeps one copy of the step per stage process, since an
+event subprocess takes one start event, BpmnParse.parseScopeStartEvent); else a message to each
+case by its code. Each case reached gets an `app.case_broadcasts` row with the actor: a client
+admin, or the owner from the console.
 """
 
 import asyncio
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -37,17 +41,18 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls, releases, tasks
+from zm_api import case_controls, cases, releases, tasks
 from zm_api.context import ClientContext, ClientCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, FieldError, NotFound, UnprocessableContent
+from zm_api.operaton import OperatonError
 from zm_api.people import client_admin
 from zm_compiler import broadcast_message, process_key
 
 _log = logging.getLogger("zm_api.bulk")
 
 MAX_CASES = 500
-"""Cases one bulk action selects at most (shortcut, as the case list's 500)."""
+"""Cases listed at once, and those one bulk action takes at most: more go in batches."""
 AT_ONCE = 4
 """Cases a bulk hold or resume works on at the same time: below `VAULT_POOL`, since each keeps a
 connection, so other requests of the client get one."""
@@ -67,8 +72,21 @@ class CaseFilter(_Model):
     """Start-form field → the value the case recorded, e.g. `{"city": "Bengaluru"}`."""
 
 
-class BulkIn(_Model):
-    filter: CaseFilter
+class SelectIn(CaseFilter):
+    after: str | None = None
+    """The last code of the batch before: the next 500, older than it."""
+
+
+class CasesIn(_Model):
+    """The cases to act on, by name (issue 698)."""
+
+    flow: str
+    stage: str | None = None
+    """One of the flow's own stages: a case that isn't in it any more is skipped."""
+    codes: Annotated[list[str], Field(min_length=1, max_length=MAX_CASES)]
+
+
+class BulkIn(CasesIn):
     reason: Annotated[str, Field(min_length=1, max_length=1000)]
     """Each case's activity shows it."""
 
@@ -85,15 +103,28 @@ class BulkOut(_Model):
     skipped: list[Skipped] = []
 
 
+class SelectedCase(_Model):
+    code: str
+    title: str
+    stages: list[str]
+    """The names of the stages it is in now."""
+
+
 class SelectedOut(_Model):
-    cases: list[str]
-    """The codes the filter selects, newest first, at most 500."""
+    cases: list[SelectedCase]
+    """The open cases the filter selects, newest first, at most 500 (`after` lists the next)."""
+    total: int
+    """All of them, however many are listed."""
+    more: bool
+    """Older ones follow the last one listed."""
 
 
 class BroadcastOut(_Model):
     broadcast: str
     cases: list[str]
     """The cases whose stage took the step."""
+    skipped: list[Skipped] = []
+    """The other cases named, with why."""
 
 
 class BroadcastDef(_Model):
@@ -174,12 +205,16 @@ def typed(kind: str | None, value: Value, path: str) -> Value:
     return value
 
 
-async def select(conn: AsyncConnection, f: CaseFilter) -> list[tasks.Case]:
-    """The flow's cases whose latest value of each filter field equals the filter's, newest
-    first; none that is archived. Every value is a bound parameter: the field keys are checked
-    against the start form."""
-    where = ["c.flow_key = :flow", "c.archived_at is null"]
-    params: dict[str, Any] = {"flow": f.flow, "max": MAX_CASES}
+async def select(conn: AsyncConnection, f: CaseFilter, instances: list[str]) -> list[tasks.Case]:
+    """The flow's cases whose main instance is one of `instances` and whose latest value of each
+    filter field equals the filter's, newest first; none that is archived. Every value is a bound
+    parameter: the field keys are checked against the start form."""
+    where = [
+        "c.flow_key = :flow",
+        "c.archived_at is null",
+        "c.process_instance_id = any(:instances)",
+    ]
+    params: dict[str, Any] = {"flow": f.flow, "instances": instances}
     for i, (key, value) in enumerate(sorted(f.fields.items())):
         where.append(
             f"(select v.value from app.case_values v where v.case_id = c.id and v.field = :f{i}"
@@ -189,7 +224,7 @@ async def select(conn: AsyncConnection, f: CaseFilter) -> list[tasks.Case]:
     columns = ", ".join(f"c.{c.strip()}" for c in tasks._CASE_COLUMNS.split(","))
     stmt = text(
         f"select {columns} from app.cases c where {' and '.join(where)}"
-        " order by c.created_at desc limit :max"
+        " order by c.created_at desc, c.code desc"
     ).bindparams(*(bindparam(f"v{i}", type_=JSONB) for i in range(len(f.fields))))
     rows = await conn.execute(stmt, params)
     return [tasks.Case(**r) for r in rows.mappings()]
@@ -203,11 +238,69 @@ async def _active(ctx: ClientContext) -> releases.ReleaseRow:
     return release
 
 
-async def selected(ctx: ClientContext, f: CaseFilter) -> list[tasks.Case]:
-    """The cases a filter selects from our tables (the stage isn't applied: the engine says)."""
+async def matching(ctx: ClientContext, f: CaseFilter) -> list[tasks.Case]:
+    """Every open case the filter selects, newest first. A closing one is left out: only its
+    cleanup runs, which nothing here may touch."""
     check_filter((await _active(ctx)).workflow, f)
+    main = process_key(ctx.client.slug, f.flow)
+    is_open = {"name": "case_status", "operator": "eq", "value": "open"}
+    found = await ctx.operaton.find_instances(
+        {"processDefinitionKey": main, "variables": [is_open]}
+    )
+    if f.stage is not None:
+        there = await ctx.operaton.find_instances({"processDefinitionKey": f"{main}__{f.stage}"})
+        codes = {i.get("businessKey") for i in there}
+        found = [i for i in found if i.get("businessKey") in codes]
     async with ctx.db.connect() as conn:
-        return await select(conn, f)
+        return await select(conn, f, [i["id"] for i in found])
+
+
+async def selected(ctx: ClientContext, user_id: UUID, body: SelectIn) -> SelectedOut:
+    """A batch of the matching cases as the case list shows them to the user."""
+    found = await matching(ctx, body)
+    rest = found
+    if body.after is not None:
+        async with ctx.db.connect() as conn:
+            last = (await tasks._cases_by_code(conn, [body.after])).get(body.after)
+        if last is None:
+            raise UnprocessableContent(
+                "No such case", errors=[FieldError(path="/after", message="Unknown case")]
+            )
+        rest = [c for c in found if (c.created_at, c.code) < (last.created_at, last.code)]
+    codes = [c.code for c in rest[:MAX_CASES]]
+    rows, _ = await cases.list_cases(ctx, user_id, body.flow, among=codes) if codes else ([], False)
+    return SelectedOut(
+        cases=[
+            SelectedCase(
+                code=r.code, title=r.title, stages=[s.name for s in r.stages if s.state == "open"]
+            )
+            for r in rows
+        ],
+        total=len(found),
+        more=len(rest) > MAX_CASES,
+    )
+
+
+async def named(ctx: ClientContext, body: CasesIn) -> tuple[list[tasks.Case], list[Skipped]]:
+    """The cases `body` names, each once, and those that aren't the flow's."""
+    codes = list(dict.fromkeys(body.codes))
+    async with ctx.db.connect() as conn:
+        known = await tasks._cases_by_code(conn, codes)
+    mine = [known[c] for c in codes if c in known and known[c].flow == body.flow]
+    others = set(codes) - {c.code for c in mine}
+    return mine, [Skipped(code=c, why="Not in this flow") for c in codes if c in others]
+
+
+async def _instances(
+    ctx: ClientContext, case: tasks.Case, stage: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
+    """The case's running instances, its main one first; 409 when it is archived, has ended or isn't
+    in the stage any more."""
+    tasks.refuse_archived(case)
+    instances = await case_controls._running(ctx, case)
+    if stage is not None and not in_stage(ctx, case, instances, stage["key"]):
+        raise Conflict(f"Not in {stage['name']} any more")
+    return instances
 
 
 def _key_of(instance: Mapping[str, Any]) -> str:
@@ -224,39 +317,54 @@ def in_stage(
 # --- hold and resume ----------------------------------------------------------------------------
 
 
-async def bulk_hold(ctx: ClientContext, user_id: UUID, body: BulkIn, hold: bool) -> BulkOut:
-    """Hold (or resume) every case the filter selects, each through issue 220's single-case
-    hold or resume, a few at a time; see the module. `cases` are the ones that changed, and each
-    other selected case is in `skipped` with why."""
-    action: Literal["hold", "resume"] = "hold" if hold else "resume"
-    found = await selected(ctx, body.filter)
+async def each(
+    found: list[tasks.Case], act: Callable[[tasks.Case], Awaitable[None]]
+) -> tuple[list[str], list[Skipped]]:
+    """`act` on each case, a few at a time: the codes it did, and the others with why not."""
     gate = asyncio.Semaphore(AT_ONCE)
 
-    async def one(case: tasks.Case) -> str | Skipped | None:
+    async def one(case: tasks.Case) -> str | Skipped:
         async with gate:
-            if body.filter.stage:
-                try:
-                    instances = await case_controls._running(ctx, case)
-                except Conflict:
-                    return Skipped(code=case.code, why="The case has ended")
-                if not in_stage(ctx, case, instances, body.filter.stage):
-                    return None  # not in the stage: not selected
-            act = case_controls.hold_case if hold else case_controls.resume_case
             try:
-                await act(ctx, case, body.reason, user_id)
-            except Conflict as e:  # ended, closing, already held, not held
+                await act(case)
+            except Conflict as e:  # ended, closing, left the stage, already held, not held
                 return Skipped(code=case.code, why=e.detail or "Not changed")
             except ApiError:  # the engine refused: the case was put back as it was
-                _log.exception("bulk %s: case %s not changed", action, case.code)
+                _log.exception("bulk action: case %s not changed", case.code)
                 return Skipped(code=case.code, why="The engine refused: try again")
+            except Exception:  # e.g. no database connection: the others' answers still count
+                _log.exception("bulk action: case %s failed", case.code)
+                return Skipped(
+                    code=case.code, why="Something went wrong: check the case before trying again"
+                )
             return case.code
 
     results = await asyncio.gather(*(one(c) for c in found))
-    return BulkOut(
-        action=action,
-        cases=[r for r in results if isinstance(r, str)],
-        skipped=[r for r in results if isinstance(r, Skipped)],
-    )
+    return [r for r in results if isinstance(r, str)], [
+        r for r in results if isinstance(r, Skipped)
+    ]
+
+
+def _stage(flow: Mapping[str, Any], key: str | None) -> dict[str, Any] | None:
+    return next((s for s in flow["stages"] if s["key"] == key), None)
+
+
+async def bulk_hold(ctx: ClientContext, user_id: UUID, body: BulkIn, hold: bool) -> BulkOut:
+    """Hold (or resume) every case the body names, each through issue 220's single-case hold or
+    resume; see the module. `cases` are the ones that changed, and each other one is in `skipped`
+    with why."""
+    workflow = (await _active(ctx)).workflow
+    stage = _stage(check_filter(workflow, CaseFilter(flow=body.flow, stage=body.stage)), body.stage)
+    found, others = await named(ctx, body)
+    change = case_controls.hold_case if hold else case_controls.resume_case
+
+    async def act(case: tasks.Case) -> None:
+        if stage is not None:
+            await _instances(ctx, case, stage)
+        await change(ctx, case, body.reason, user_id)
+
+    done, skipped = await each(found, act)
+    return BulkOut(action="hold" if hold else "resume", cases=done, skipped=others + skipped)
 
 
 # --- broadcasts ---------------------------------------------------------------------------------
@@ -275,12 +383,14 @@ async def broadcast(
     by: UUID | None,
     by_kind: Literal["client", "owner"],
     key: str,
-    f: CaseFilter,
+    to: CasesIn | CaseFilter,
 ) -> BroadcastOut:
-    """Open broadcast `key`'s step in the cases the filter selects (no stage and no fields: every
-    case in its stages). 404 for a broadcast the live release doesn't have, 422 for a stage it
-    doesn't open in. A held case is left out (the engine correlates to active executions only)."""
+    """Open broadcast `key`'s step in the cases `to` names, or those a filter selects (no stage and
+    no fields: every case in its stages). 404 for a broadcast the live release doesn't have, 422
+    for a stage it doesn't open in. A held case is left out (the engine correlates to active
+    executions only)."""
     workflow = (await _active(ctx)).workflow
+    f = to if isinstance(to, CaseFilter) else CaseFilter(flow=to.flow, stage=to.stage)
     flow = check_filter(workflow, f)
     b = next((x for x in flow.get("broadcasts") or [] if x["key"] == key), None)
     if b is None:
@@ -292,20 +402,45 @@ async def broadcast(
         )
     stages = [f.stage] if f.stage else list(b["stages"])
     reached: dict[str, list[str]] = {}
-    if f.stage is None and not f.fields:
+    skipped: list[Skipped] = []
+
+    async def send(case: tasks.Case) -> None:
+        for st in stages:
+            message = broadcast_message(f.flow, key, st)
+            try:
+                took = await ctx.operaton.correlate_all(message, case.code, {})
+            except OperatonError as e:
+                if e.upstream_type is not None:
+                    raise
+                # not the engine's own refusal: the step may have opened, and can't be put back
+                raise Conflict(
+                    "No answer from the engine: check the case before sending again"
+                ) from e
+            if took:
+                reached.setdefault(case.code, []).append(st)
+
+    async def send_named(case: tasks.Case) -> None:
+        instances = await _instances(ctx, case, _stage(flow, f.stage))
+        if instances[0].get("suspended"):
+            raise Conflict(case_controls.HELD)
+        await send(case)
+        if case.code not in reached:
+            raise Conflict("Not in a stage that takes this step")
+
+    if isinstance(to, CasesIn):
+        found, others = await named(ctx, to)
+        _, missed = await each(found, send_named)
+        skipped = others + missed
+    elif f.stage is None and not f.fields:
         for st in stages:
             took = await ctx.operaton.correlate_everywhere(broadcast_message(f.flow, key, st))
-            found = await ctx.operaton.process_instances(sorted(set(took)))
-            for code in {i.get("businessKey") for i in found if i.get("businessKey")}:
+            running = await ctx.operaton.process_instances(sorted(set(took)))
+            for code in {i.get("businessKey") for i in running if i.get("businessKey")}:
                 reached.setdefault(str(code), []).append(st)
     else:
-        async with ctx.db.connect() as conn:
-            chosen = await select(conn, f)
-        for case in chosen:
-            for st in stages:
-                message = broadcast_message(f.flow, key, st)
-                if await ctx.operaton.correlate_all(message, case.code, {}):
-                    reached.setdefault(case.code, []).append(st)
+        _, skipped = await each(await matching(ctx, f), send)
+    # one whose second stage failed did get the step in its first
+    skipped = [x for x in skipped if x.code not in reached]
     async with ctx.db.begin() as conn:
         known = await tasks._cases_by_code(conn, reached)
         for code, done in sorted(reached.items()):
@@ -320,7 +455,7 @@ async def broadcast(
                     ),
                     {"c": case.id, "b": key, "l": b["label"], "s": st, "u": by, "k": by_kind},
                 )
-    return BroadcastOut(broadcast=key, cases=sorted(reached))
+    return BroadcastOut(broadcast=key, cases=sorted(reached), skipped=skipped)
 
 
 # --- routes -------------------------------------------------------------------------------------
@@ -332,22 +467,45 @@ Admin = Annotated[UUID, Depends(client_admin)]
 
 
 @routes.post("/bulk/select")
-async def post_select(body: CaseFilter, ctx: ClientCtx) -> SelectedOut:
-    """The cases a filter selects by flow and start fields (the stage is applied when acting):
-    what the client admin checks before a bulk action. 422 at an unknown stage or field."""
-    return SelectedOut(cases=[c.code for c in await selected(ctx, body)])
+async def post_select(body: SelectIn, ctx: ClientCtx, uid: Admin) -> SelectedOut:
+    """The open cases a filter selects by flow, stage and start fields, which the client admin
+    ticks before a bulk action: 500 at a time, with how many there are. 422 at an unknown stage or
+    field."""
+    return await selected(ctx, uid, body)
+
+
+@routes.get("/bulk/options/{flow}")
+async def get_options(flow: str, ctx: ClientCtx) -> dict[str, list[str]]:
+    """What the flow's start fields that pick from a data list may hold (their other options come
+    with `GET /app/ui`), deactivated rows too: a case keeps what was picked. By field."""
+    workflow = (await _active(ctx)).workflow
+    fields = workflow.get("fields", {})
+    out: dict[str, list[str]] = {}
+    async with ctx.db.connect() as conn:
+        for key in sorted(start_fields(workflow, _raw_flow(workflow, flow))):
+            source = fields.get(key, {}).get("options_from")
+            if source:
+                rows = await conn.execute(
+                    text(
+                        'select distinct "values" ->> :c as v from app.list_rows'
+                        " where list_key = :l and \"values\" ->> :c <> '' order by v"
+                    ),
+                    {"c": source["label"], "l": source["list"]},
+                )
+                out[key] = list(rows.scalars())
+    return out
 
 
 @routes.post("/bulk/hold")
 async def post_bulk_hold(body: BulkIn, ctx: ClientCtx, uid: Admin) -> BulkOut:
-    """Put every case the filter selects on hold, with the reason each case shows (issue 248).
+    """Put the named cases on hold, with the reason each case shows (issue 248).
     Their tasks can't be submitted until resumed. Client admins only."""
     return await bulk_hold(ctx, uid, body, True)
 
 
 @routes.post("/bulk/resume")
 async def post_bulk_resume(body: BulkIn, ctx: ClientCtx, uid: Admin) -> BulkOut:
-    """Resume every held case the filter selects, with a reason. Client admins only."""
+    """Resume the named cases, with a reason. Client admins only."""
     return await bulk_hold(ctx, uid, body, False)
 
 
@@ -358,9 +516,9 @@ async def get_broadcasts(ctx: ClientCtx) -> list[BroadcastDef]:
 
 
 @routes.post("/broadcasts/{key}")
-async def post_broadcast(key: str, body: CaseFilter, ctx: ClientCtx, uid: Admin) -> BroadcastOut:
-    """Send broadcast `key` of the filter's flow: its step opens in each selected case that is in
-    one of its stages. No stage and no fields: every such case."""
+async def post_broadcast(key: str, body: CasesIn, ctx: ClientCtx, uid: Admin) -> BroadcastOut:
+    """Send broadcast `key` of the flow: its step opens in each named case that is in one of its
+    stages."""
     return await broadcast(ctx, uid, "client", key, body)
 
 

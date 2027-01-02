@@ -4,10 +4,13 @@ many cases in one engine batch, and broadcast a step, against a fake database an
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from zm_api import (
     bulk,
@@ -23,6 +26,7 @@ from zm_api import (
     uniques,
 )
 from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
+from zm_api.operaton import OperatonError
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, GRANT, broadcast_message
 
 from .conftest import lock_free
@@ -676,12 +680,12 @@ def test_select_reads_each_fields_latest_value_with_bound_parameters() -> None:
             return SimpleNamespace(mappings=lambda: [])
 
     f = bulk.CaseFilter(flow="launch", fields={"city": "Bengaluru", "site": "A'1"})
-    assert asyncio.run(bulk.select(Conn(), f)) == []  # type: ignore[arg-type]
+    assert asyncio.run(bulk.select(Conn(), f, ["main-1"])) == []  # type: ignore[arg-type]
     assert "c.flow_key = :flow" in seen["sql"] and "Bengaluru" not in seen["sql"]
     assert seen["sql"].count("from app.case_values v") == 2
     assert seen["params"] == {
         "flow": "launch",
-        "max": bulk.MAX_CASES,
+        "instances": ["main-1"],
         "f0": "city",
         "v0": "Bengaluru",
         "f1": "site",
@@ -697,6 +701,7 @@ class BulkEngine:
 
     def __init__(self, held: set[str] = set(), stage: str = "legal") -> None:  # noqa: B006
         self.stage = stage
+        self.moved: dict[int, str] = {}
         self.suspended = {
             f"{kind}-{code.split('-')[1].lstrip('0')}"
             for code in held
@@ -710,7 +715,7 @@ class BulkEngine:
         return [
             {
                 "id": f"stage-{n}",
-                "definitionKey": f"zm_acme__launch__{self.stage}",
+                "definitionKey": f"zm_acme__launch__{self.moved.get(n, self.stage)}",
                 "suspended": f"stage-{n}" in self.suspended,
             },
             {
@@ -733,12 +738,20 @@ class BulkEngine:
         (self.suspended.add if suspended else self.suspended.discard)(instance)
 
 
-def bulk_world(monkeypatch: pytest.MonkeyPatch, found: list[tasks.Case], engine: BulkEngine) -> Any:
-    async def selected(ctx: Any, f: Any) -> list[tasks.Case]:
-        return found
+def bulk_world(monkeypatch: pytest.MonkeyPatch, known: list[tasks.Case], engine: BulkEngine) -> Any:
+    async def active(ctx: Any) -> Any:
+        return SimpleNamespace(workflow=workflow())
 
-    monkeypatch.setattr(bulk, "selected", selected)
+    async def by_code(conn: Any, codes: Any) -> dict[str, tasks.Case]:
+        return {c.code: c for c in known if c.code in set(codes)}
+
+    monkeypatch.setattr(bulk, "_active", active)
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     return SimpleNamespace(db=FakeDb(), operaton=engine, client=SimpleNamespace(slug="acme"))
+
+
+def names(*codes: str, stage: str | None = None, reason: str = "x") -> bulk.BulkIn:
+    return bulk.BulkIn(flow="launch", stage=stage, codes=list(codes), reason=reason)
 
 
 def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance(
@@ -749,9 +762,7 @@ def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance(
     case's hold recorded with the reason, by the single hold."""
     five = [case(n) for n in range(1, 6)]
     ctx = bulk_world(monkeypatch, five, BulkEngine())
-    body = bulk.BulkIn(
-        filter=bulk.CaseFilter(flow="launch", fields={"city": "Pune"}), reason="City launch freeze"
-    )
+    body = names(*(c.code for c in five), reason="City launch freeze")
     out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, True))
     assert out.cases == [c.code for c in five] and not out.skipped
     assert ctx.operaton.suspended == {f"{k}-{n}" for n in range(1, 6) for k in ("main", "stage")}
@@ -773,7 +784,7 @@ def test_bulk_resume_skips_cases_not_on_hold_and_activates_the_rest(
 ) -> None:
     two = [case(1), case(2)]
     ctx = bulk_world(monkeypatch, two, BulkEngine(held={"MX-0001"}))
-    body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="Freeze over")
+    body = names("MX-0001", "MX-0002", reason="Freeze over")
     out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, False))
     assert out.cases == ["MX-0001"]
     assert [(s.code, s.why) for s in out.skipped] == [("MX-0002", "The case isn't on hold")]
@@ -781,11 +792,168 @@ def test_bulk_resume_skips_cases_not_on_hold_and_activates_the_rest(
     assert [row["a"] for _, row in ctx.db.writes] == ["resume"]
 
 
-def test_a_stage_filter_acts_only_on_cases_in_that_stage(monkeypatch: pytest.MonkeyPatch) -> None:
-    ctx = bulk_world(monkeypatch, [case(1)], BulkEngine(stage="bd"))
-    body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch", stage="legal"), reason="x")
-    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, True))
-    assert out.cases == [] and ctx.operaton.calls == [] and ctx.db.writes == []
+def test_only_the_named_cases_are_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 698: MX-0003 came in after the list was shown, so its code isn't sent."""
+    ctx = bulk_world(monkeypatch, [case(1), case(2), case(3)], BulkEngine())
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, names("MX-0001", "MX-0002"), True))
+    assert out.cases == ["MX-0001", "MX-0002"] and out.skipped == []
+    assert ctx.operaton.suspended == {"main-1", "stage-1", "main-2", "stage-2"}
+
+
+def test_of_14_named_the_two_that_left_the_stage_are_skipped_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 698: 12 are held, and the two that moved on meanwhile aren't touched."""
+    engine = BulkEngine()
+    engine.moved = {4: "bd", 9: "bd"}
+    found = [case(n) for n in range(1, 15)]
+    ctx = bulk_world(monkeypatch, found, engine)
+    out = asyncio.run(
+        bulk.bulk_hold(ctx, ASHA, names(*(c.code for c in found), stage="legal"), True)
+    )
+    assert len(out.cases) == 12
+    assert [(s.code, s.why) for s in out.skipped] == [
+        ("MX-0004", "Not in Legal any more"),
+        ("MX-0009", "Not in Legal any more"),
+    ]
+    assert not {"main-4", "stage-4", "main-9", "stage-9"} & engine.suspended
+    assert len(ctx.db.writes) == 12
+
+
+def test_one_cases_unexpected_error_doesnt_hide_what_was_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 698: e.g. no connection to be had for MX-0002 (a `TimeoutError`, no `ApiError`)."""
+    ctx = bulk_world(monkeypatch, [case(1), case(2), case(3)], BulkEngine())
+    hold = case_controls.hold_case
+
+    async def hold_case(ctx: Any, c: tasks.Case, reason: Any, by: Any) -> Any:
+        if c.code == "MX-0002":
+            raise TimeoutError("QueuePool limit reached")
+        return await hold(ctx, c, reason, by)
+
+    monkeypatch.setattr(case_controls, "hold_case", hold_case)
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, names("MX-0001", "MX-0002", "MX-0003"), True))
+    assert out.cases == ["MX-0001", "MX-0003"]
+    assert [(s.code, s.why) for s in out.skipped] == [
+        ("MX-0002", "Something went wrong: check the case before trying again")
+    ]
+
+
+def test_a_code_of_another_flow_or_of_no_case_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = bulk_world(monkeypatch, [case(1), replace(case(2), flow="survey")], BulkEngine())
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, names("MX-0001", "MX-0002", "MX-9999"), True))
+    assert out.cases == ["MX-0001"]
+    assert [(s.code, s.why) for s in out.skipped] == [
+        ("MX-0002", "Not in this flow"),
+        ("MX-9999", "Not in this flow"),
+    ]
+
+
+def test_an_action_takes_1_to_500_codes_and_no_filter() -> None:
+    codes = [f"MX-{n:04d}" for n in range(501)]
+    assert len(names(*codes[:500]).codes) == 500
+    for bad in (
+        {"flow": "launch", "codes": codes},
+        {"flow": "launch", "codes": []},
+        {"flow": "launch"},
+        {"filter": {"flow": "launch"}},
+    ):
+        with pytest.raises(ValidationError):
+            bulk.BulkIn.model_validate({**bad, "reason": "x"})
+        with pytest.raises(ValidationError):
+            bulk.CasesIn.model_validate(bad)
+
+
+# --- the list shown before (issue 698) ----------------------------------------------------------
+
+
+def list_world(
+    monkeypatch: pytest.MonkeyPatch, count: int, in_legal: set[int] | None = None
+) -> Any:
+    """`count` open cases, newest first, of which `in_legal` (all) are in Legal; `list_cases`
+    draws the rows it is asked for."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    # two and two came in at the same moment, as an import's do
+    found = [
+        replace(case(n), created_at=at + timedelta(minutes=n // 2)) for n in range(count, 0, -1)
+    ]
+    ctx = bulk_world(monkeypatch, found, BulkEngine())
+    asked: list[dict[str, Any]] = []
+
+    class Engine:
+        async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append(query)
+            stage = query["processDefinitionKey"].endswith("__legal")
+            there = [n for n in range(1, count + 1) if not stage or n in (in_legal or set())]
+            kind = "stage" if stage else "main"
+            return [{"id": f"{kind}-{n}", "businessKey": f"MX-{n:04d}"} for n in there]
+
+    async def select(conn: Any, f: Any, instances: list[str]) -> list[tasks.Case]:
+        return [c for c in found if c.process_instance_id in instances]
+
+    async def list_cases(ctx: Any, uid: Any, flow: str, *, among: list[str]) -> Any:
+        open_, done = (
+            SimpleNamespace(name="Legal", state="open"),
+            SimpleNamespace(name="BD", state="done"),
+        )
+        rows = [SimpleNamespace(code=c, title=f"Site {c}", stages=[done, open_]) for c in among]
+        return rows, False
+
+    monkeypatch.setattr(bulk, "select", select)
+    monkeypatch.setattr(cases, "list_cases", list_cases)
+    ctx.operaton = Engine()
+    return ctx, asked
+
+
+def test_the_list_says_all_600_and_gives_them_in_batches_of_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, asked = list_world(monkeypatch, 600)
+    first = asyncio.run(bulk.selected(ctx, ASHA, bulk.SelectIn(flow="launch")))
+    assert (len(first.cases), first.total, first.more) == (500, 600, True)
+    assert first.cases[0].model_dump() == {
+        "code": "MX-0600",
+        "title": "Site MX-0600",
+        "stages": ["Legal"],
+    }
+    # only open cases: a closing one's cleanup isn't to be touched
+    status = {"name": "case_status", "operator": "eq", "value": "open"}
+    assert asked == [{"processDefinitionKey": "zm_acme__launch", "variables": [status]}]
+    last = first.cases[-1].code
+    rest = asyncio.run(bulk.selected(ctx, ASHA, bulk.SelectIn(flow="launch", after=last)))
+    assert (len(rest.cases), rest.total, rest.more) == (100, 600, False)
+    assert not {c.code for c in first.cases} & {c.code for c in rest.cases}
+    with pytest.raises(UnprocessableContent):
+        asyncio.run(bulk.selected(ctx, ASHA, bulk.SelectIn(flow="launch", after="MX-9999")))
+
+
+def test_the_list_holds_only_the_cases_in_the_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, _ = list_world(monkeypatch, 5, in_legal={2, 4})
+    out = asyncio.run(bulk.selected(ctx, ASHA, bulk.SelectIn(flow="launch", stage="legal")))
+    assert ([c.code for c in out.cases], out.total) == (["MX-0004", "MX-0002"], 2)
+
+
+def test_a_field_that_picks_from_a_data_list_offers_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wf = workflow() | {"fields": {"city": {"options_from": {"list": "cities", "label": "name"}}}}
+
+    async def active(ctx: Any) -> Any:
+        return SimpleNamespace(workflow=wf)
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            async def execute(stmt: Any, params: dict[str, Any]) -> Any:
+                assert params == {"c": "name", "l": "cities"}
+                return SimpleNamespace(scalars=lambda: ["Bengaluru", "Pune"])
+
+            yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(bulk, "_active", active)
+    found = asyncio.run(bulk.get_options("launch", SimpleNamespace(db=Db())))  # type: ignore[arg-type]
+    assert found == {"city": ["Bengaluru", "Pune"]}
 
 
 def test_a_case_the_engine_refuses_is_put_back_and_reported_not_held(
@@ -797,8 +965,7 @@ def test_a_case_the_engine_refuses_is_put_back_and_reported_not_held(
     engine.refuse = {"main-2"}  # stage-2 suspends first, then main-2 fails
     one, two = case(1), case(2)
     ctx = bulk_world(monkeypatch, [one, two], engine)
-    body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="x")
-    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, True))
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, names("MX-0001", "MX-0002"), True))
     assert out.cases == ["MX-0001"]
     assert [(s.code, s.why) for s in out.skipped] == [("MX-0002", "The engine refused: try again")]
     assert engine.suspended == {"main-1", "stage-1"}  # stage-2 was put back
@@ -831,11 +998,24 @@ def test_bulk_filter_values_take_their_fields_types() -> None:
 class CastEngine:
     def __init__(self, in_legal: set[str]) -> None:
         self.in_legal = in_legal
+        self.held: set[str] = set()
+        self.fails: dict[str, Exception] = {}
         self.calls: list[tuple[Any, ...]] = []
 
     async def correlate_all(self, message: str, business_key: str, values: dict) -> int:
         self.calls.append(("one", message, business_key))
+        if business_key in self.fails:
+            raise self.fails[business_key]
         return 1 if business_key in self.in_legal else 0
+
+    async def find_instances(self, query: dict) -> list[dict]:
+        code = query["businessKey"]
+        n, stage = int(code.split("-")[1]), "legal" if code in self.in_legal else "bd"
+        held = code in self.held
+        return [
+            {"id": f"main-{n}", "definitionKey": "zm_acme__launch", "suspended": held},
+            {"id": f"stage-{n}", "definitionKey": f"zm_acme__launch__{stage}", "suspended": held},
+        ]
 
     async def correlate_everywhere(self, message: str) -> list[str]:
         self.calls.append(("all", message))
@@ -853,7 +1033,7 @@ def cast_world(
     async def active(ctx: Any) -> Any:
         return SimpleNamespace(workflow=workflow())
 
-    async def select(conn: Any, f: Any) -> list[tasks.Case]:
+    async def matching(ctx: Any, f: Any) -> list[tasks.Case]:
         return chosen
 
     known = {c.code: c for c in chosen} | {"MX-0007": case(7)}
@@ -862,7 +1042,7 @@ def cast_world(
         return {k: v for k, v in known.items() if k in set(codes)}
 
     monkeypatch.setattr(bulk, "_active", active)
-    monkeypatch.setattr(bulk, "select", select)
+    monkeypatch.setattr(bulk, "matching", matching)
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     return SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="acme"))
 
@@ -876,15 +1056,67 @@ def test_a_broadcast_filtered_to_bengaluru_in_legal_reaches_exactly_those_cases(
     engine = CastEngine(in_legal={"MX-0001", "MX-0003"})
     ctx = cast_world(monkeypatch, bengaluru, engine)
     f = bulk.CaseFilter(flow="launch", stage="legal", fields={"city": "Bengaluru"})
-    out = asyncio.run(bulk.broadcast(ctx, ASHA, "client", "fssai", f))
+    out = asyncio.run(bulk.broadcast(ctx, None, "owner", "fssai", f))
     assert out.cases == ["MX-0001", "MX-0003"]
     message = broadcast_message("launch", "fssai", "legal")
     assert engine.calls == [("one", message, c.code) for c in bengaluru]
     assert [row["c"] for _, row in ctx.db.writes] == [bengaluru[0].id, bengaluru[2].id]
     assert all(
-        row["u"] == ASHA and row["k"] == "client" and row["l"] == "Re-check FSSAI"
+        row["u"] is None and row["k"] == "owner" and row["l"] == "Re-check FSSAI"
         for _, row in ctx.db.writes
     )
+
+
+def test_a_client_admins_broadcast_reaches_only_the_named_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 698: MX-0005 is in Legal too, but wasn't named. One that left Legal, a held one and
+    one of no flow are skipped, with why; with no stage given, one in none of the step's stages."""
+    engine = CastEngine(in_legal={"MX-0001", "MX-0003", "MX-0005"})
+    engine.held = {"MX-0003"}
+    ctx = cast_world(monkeypatch, [case(n) for n in (1, 2, 3, 5)], engine)
+    codes = ["MX-0001", "MX-0002", "MX-0003", "MX-9999"]
+    for stage, why in (
+        ("legal", "Not in Legal any more"),
+        (None, "Not in a stage that takes this step"),
+    ):
+        to = bulk.CasesIn(flow="launch", stage=stage, codes=codes)
+        out = asyncio.run(bulk.broadcast(ctx, ASHA, "client", "fssai", to))
+        assert out.cases == ["MX-0001"]
+        assert [(s.code, s.why) for s in out.skipped] == [
+            ("MX-9999", "Not in this flow"),
+            ("MX-0002", why),
+            ("MX-0003", "The case is on hold"),
+        ]
+    assert "MX-0005" not in {c[2] for c in engine.calls}
+    assert [(row["u"], row["k"]) for _, row in ctx.db.writes] == [(ASHA, "client")] * 2
+
+
+@pytest.mark.parametrize("by", ["client", "owner"])
+def test_a_send_that_fails_for_one_case_records_and_names_the_rest(
+    monkeypatch: pytest.MonkeyPatch, by: Any
+) -> None:
+    """Issue 698: a lost answer may have opened the step, so it never says "try again"; one the
+    engine refused may. The console's filtered send records whom it reached too."""
+    engine = CastEngine(in_legal={"MX-0001", "MX-0002", "MX-0003", "MX-0004"})
+    engine.fails = {
+        "MX-0002": OperatonError("correlate_all", None, None),
+        "MX-0003": OperatonError("correlate_all", 500, "ProcessEngineException"),
+    }
+    found = [case(n) for n in range(1, 5)]
+    ctx = cast_world(monkeypatch, found, engine)
+    to = (
+        bulk.CasesIn(flow="launch", stage="legal", codes=[c.code for c in found])
+        if by == "client"
+        else bulk.CaseFilter(flow="launch", stage="legal")
+    )
+    out = asyncio.run(bulk.broadcast(ctx, None, by, "fssai", to))
+    assert out.cases == ["MX-0001", "MX-0004"]
+    assert [(s.code, s.why) for s in out.skipped] == [
+        ("MX-0002", "No answer from the engine: check the case before sending again"),
+        ("MX-0003", "The engine refused: try again"),
+    ]
+    assert [row["c"] for _, row in ctx.db.writes] == [found[0].id, found[3].id]
 
 
 def test_a_broadcast_without_a_filter_is_one_message_to_every_waiting_stage(

@@ -306,8 +306,8 @@ export interface paths {
         put?: never;
         /**
          * Post Broadcast
-         * @description Send broadcast `key` of the filter's flow: its step opens in each selected case that is in
-         *     one of its stages. No stage and no fields: every such case.
+         * @description Send broadcast `key` of the flow: its step opens in each named case that is in one of its
+         *     stages.
          */
         post: operations["post_broadcast_app_admin_broadcasts__key__post"];
         delete?: never;
@@ -327,10 +327,31 @@ export interface paths {
         put?: never;
         /**
          * Post Bulk Hold
-         * @description Put every case the filter selects on hold, with the reason each case shows (issue 248).
+         * @description Put the named cases on hold, with the reason each case shows (issue 248).
          *     Their tasks can't be submitted until resumed. Client admins only.
          */
         post: operations["post_bulk_hold_app_admin_bulk_hold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/bulk/options/{flow}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Options
+         * @description What the flow's start fields that pick from a data list may hold (their other options come
+         *     with `GET /app/ui`), deactivated rows too: a case keeps what was picked. By field.
+         */
+        get: operations["get_options_app_admin_bulk_options__flow__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -348,7 +369,7 @@ export interface paths {
         put?: never;
         /**
          * Post Bulk Resume
-         * @description Resume every held case the filter selects, with a reason. Client admins only.
+         * @description Resume the named cases, with a reason. Client admins only.
          */
         post: operations["post_bulk_resume_app_admin_bulk_resume_post"];
         delete?: never;
@@ -368,8 +389,9 @@ export interface paths {
         put?: never;
         /**
          * Post Select
-         * @description The cases a filter selects by flow and start fields (the stage is applied when acting):
-         *     what the client admin checks before a bulk action. 422 at an unknown stage or field.
+         * @description The open cases a filter selects by flow, stage and start fields, which the client admin
+         *     ticks before a bulk action: 500 at a time, with how many there are. 422 at an unknown stage or
+         *     field.
          */
         post: operations["post_select_app_admin_bulk_select_post"];
         delete?: never;
@@ -5785,15 +5807,29 @@ export interface components {
              * @description The cases whose stage took the step.
              */
             cases: string[];
+            /**
+             * Skipped
+             * @description The other cases named, with why.
+             * @default []
+             */
+            skipped: components["schemas"]["Skipped"][];
         };
         /** BulkIn */
         BulkIn: {
-            filter: components["schemas"]["CaseFilter"];
+            /** Codes */
+            codes: string[];
+            /** Flow */
+            flow: string;
             /**
              * Reason
              * @description Each case's activity shows it.
              */
             reason: string;
+            /**
+             * Stage
+             * @description One of the flow's own stages: a case that isn't in it any more is skipped.
+             */
+            stage?: string | null;
         };
         /** BulkOut */
         BulkOut: {
@@ -6314,6 +6350,21 @@ export interface components {
              * @description The case's first text start field (e.g. the site's name), else its code.
              */
             title: string;
+        };
+        /**
+         * CasesIn
+         * @description The cases to act on, by name (issue 698).
+         */
+        CasesIn: {
+            /** Codes */
+            codes: string[];
+            /** Flow */
+            flow: string;
+            /**
+             * Stage
+             * @description One of the flow's own stages: a case that isn't in it any more is skipped.
+             */
+            stage?: string | null;
         };
         /** CastMembershipIn */
         CastMembershipIn: {
@@ -11630,13 +11681,58 @@ export interface components {
              */
             when: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
         };
+        /** SelectIn */
+        SelectIn: {
+            /**
+             * After
+             * @description The last code of the batch before: the next 500, older than it.
+             */
+            after?: string | null;
+            /**
+             * Fields
+             * @description Start-form field → the value the case recorded, e.g. `{"city": "Bengaluru"}`.
+             * @default {}
+             */
+            fields: {
+                [key: string]: string | number | boolean;
+            };
+            /** Flow */
+            flow: string;
+            /**
+             * Stage
+             * @description One of the flow's own stages: only cases in it now.
+             */
+            stage?: string | null;
+        };
+        /** SelectedCase */
+        SelectedCase: {
+            /** Code */
+            code: string;
+            /**
+             * Stages
+             * @description The names of the stages it is in now.
+             */
+            stages: string[];
+            /** Title */
+            title: string;
+        };
         /** SelectedOut */
         SelectedOut: {
             /**
              * Cases
-             * @description The codes the filter selects, newest first, at most 500.
+             * @description The open cases the filter selects, newest first, at most 500 (`after` lists the next).
              */
-            cases: string[];
+            cases: components["schemas"]["SelectedCase"][];
+            /**
+             * More
+             * @description Older ones follow the last one listed.
+             */
+            more: boolean;
+            /**
+             * Total
+             * @description All of them, however many are listed.
+             */
+            total: number;
         };
         /** SendBackTargetOut */
         SendBackTargetOut: {
@@ -13861,7 +13957,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CaseFilter"];
+                "application/json": components["schemas"]["CasesIn"];
             };
         };
         responses: {
@@ -13918,6 +14014,39 @@ export interface operations {
             };
         };
     };
+    get_options_app_admin_bulk_options__flow__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                flow: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string[];
+                    };
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_bulk_resume_app_admin_bulk_resume_post: {
         parameters: {
             query?: never;
@@ -13960,7 +14089,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CaseFilter"];
+                "application/json": components["schemas"]["SelectIn"];
             };
         };
         responses: {

@@ -29,6 +29,7 @@ function Send({ clientId, broadcast }: { clientId: string; broadcast: BroadcastD
         return;
       }
       notifyInfo("Sent", data.cases.length ? `${broadcast.label} opened in ${data.cases.join(", ")}.` : "No case was in those stages.");
+      if (data.skipped?.length) notifyError(data.skipped.map((s) => `${s.code}: ${s.why}`).join("; "));
       setOpen(false);
     } finally {
       setSending(false);

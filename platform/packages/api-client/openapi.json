@@ -1872,6 +1872,15 @@
             },
             "title": "Cases",
             "type": "array"
+          },
+          "skipped": {
+            "default": [],
+            "description": "The other cases named, with why.",
+            "items": {
+              "$ref": "#/components/schemas/Skipped"
+            },
+            "title": "Skipped",
+            "type": "array"
           }
         },
         "required": [
@@ -1884,8 +1893,18 @@
       "BulkIn": {
         "additionalProperties": false,
         "properties": {
-          "filter": {
-            "$ref": "#/components/schemas/CaseFilter"
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Codes",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
           },
           "reason": {
             "description": "Each case's activity shows it.",
@@ -1893,10 +1912,23 @@
             "minLength": 1,
             "title": "Reason",
             "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the flow's own stages: a case that isn't in it any more is skipped.",
+            "title": "Stage"
           }
         },
         "required": [
-          "filter",
+          "flow",
+          "codes",
           "reason"
         ],
         "title": "BulkIn",
@@ -2789,6 +2821,43 @@
           "release_version"
         ],
         "title": "CaseRow",
+        "type": "object"
+      },
+      "CasesIn": {
+        "additionalProperties": false,
+        "description": "The cases to act on, by name (issue 698).",
+        "properties": {
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Codes",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the flow's own stages: a case that isn't in it any more is skipped.",
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "flow",
+          "codes"
+        ],
+        "title": "CasesIn",
         "type": "object"
       },
       "CastMembershipIn": {
@@ -15421,20 +15490,120 @@
         "title": "SeesWhen",
         "type": "object"
       },
+      "SelectIn": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last code of the batch before: the next 500, older than it.",
+            "title": "After"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "default": {},
+            "description": "Start-form field \u2192 the value the case recorded, e.g. `{\"city\": \"Bengaluru\"}`.",
+            "title": "Fields",
+            "type": "object"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the flow's own stages: only cases in it now.",
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "flow"
+        ],
+        "title": "SelectIn",
+        "type": "object"
+      },
+      "SelectedCase": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "stages": {
+            "description": "The names of the stages it is in now.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "title",
+          "stages"
+        ],
+        "title": "SelectedCase",
+        "type": "object"
+      },
       "SelectedOut": {
         "additionalProperties": false,
         "properties": {
           "cases": {
-            "description": "The codes the filter selects, newest first, at most 500.",
+            "description": "The open cases the filter selects, newest first, at most 500 (`after` lists the next).",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/SelectedCase"
             },
             "title": "Cases",
             "type": "array"
+          },
+          "more": {
+            "description": "Older ones follow the last one listed.",
+            "title": "More",
+            "type": "boolean"
+          },
+          "total": {
+            "description": "All of them, however many are listed.",
+            "title": "Total",
+            "type": "integer"
           }
         },
         "required": [
-          "cases"
+          "cases",
+          "total",
+          "more"
         ],
         "title": "SelectedOut",
         "type": "object"
@@ -20082,7 +20251,7 @@
     },
     "/app/admin/broadcasts/{key}": {
       "post": {
-        "description": "Send broadcast `key` of the filter's flow: its step opens in each selected case that is in\none of its stages. No stage and no fields: every such case.",
+        "description": "Send broadcast `key` of the flow: its step opens in each named case that is in one of its\nstages.",
         "operationId": "post_broadcast_app_admin_broadcasts__key__post",
         "parameters": [
           {
@@ -20099,7 +20268,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CaseFilter"
+                "$ref": "#/components/schemas/CasesIn"
               }
             }
           },
@@ -20135,7 +20304,7 @@
     },
     "/app/admin/bulk/hold": {
       "post": {
-        "description": "Put every case the filter selects on hold, with the reason each case shows (issue 248).\nTheir tasks can't be submitted until resumed. Client admins only.",
+        "description": "Put the named cases on hold, with the reason each case shows (issue 248).\nTheir tasks can't be submitted until resumed. Client admins only.",
         "operationId": "post_bulk_hold_app_admin_bulk_hold_post",
         "requestBody": {
           "content": {
@@ -20175,9 +20344,59 @@
         ]
       }
     },
+    "/app/admin/bulk/options/{flow}": {
+      "get": {
+        "description": "What the flow's start fields that pick from a data list may hold (their other options come\nwith `GET /app/ui`), deactivated rows too: a case keeps what was picked. By field.",
+        "operationId": "get_options_app_admin_bulk_options__flow__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow",
+            "required": true,
+            "schema": {
+              "title": "Flow",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "title": "Response Get Options App Admin Bulk Options  Flow  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Options",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/admin/bulk/resume": {
       "post": {
-        "description": "Resume every held case the filter selects, with a reason. Client admins only.",
+        "description": "Resume the named cases, with a reason. Client admins only.",
         "operationId": "post_bulk_resume_app_admin_bulk_resume_post",
         "requestBody": {
           "content": {
@@ -20219,13 +20438,13 @@
     },
     "/app/admin/bulk/select": {
       "post": {
-        "description": "The cases a filter selects by flow and start fields (the stage is applied when acting):\nwhat the client admin checks before a bulk action. 422 at an unknown stage or field.",
+        "description": "The open cases a filter selects by flow, stage and start fields, which the client admin\nticks before a bulk action: 500 at a time, with how many there are. 422 at an unknown stage or\nfield.",
         "operationId": "post_select_app_admin_bulk_select_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CaseFilter"
+                "$ref": "#/components/schemas/SelectIn"
               }
             }
           },
