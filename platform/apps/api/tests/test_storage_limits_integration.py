@@ -118,6 +118,24 @@ def test_publish_has_the_limit_raised_and_goes_on(cloud: Site, supabase: respx.M
     cloud.call("POST", "/publish")  # known to do: nobody is asked
 
 
+def test_a_reading_that_began_before_a_raise_doesnt_undo_it(
+    cloud: Site, supabase: respx.MockRouter
+) -> None:
+    """Greptile on issue 752's PR: the daily reading saved the old limit after Publish's answer."""
+
+    async def raised(_request: httpx.Request) -> httpx.Response:
+        await platform_sql(
+            "update platform.clients set upload_limit_mb = 80 where id = :i", i=cloud.id
+        )
+        return httpx.Response(200, json={"fileSizeLimit": 50 * MB})
+
+    supabase.get(f"{MGMT}/v1/organizations/ours").respond(json={"plan": "pro"})
+    supabase.get(CONFIG).mock(side_effect=raised)
+    assert worker(measure=True) >= 1
+    assert stored(cloud)["upload_limit_mb"] == 80
+    assert stored(cloud)["measured_at"] is not None  # the space it takes was kept
+
+
 def test_a_plan_that_doesnt_allow_it_stops_publish_and_changes_nothing(
     cloud: Site, supabase: respx.MockRouter
 ) -> None:

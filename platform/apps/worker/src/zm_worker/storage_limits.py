@@ -136,13 +136,19 @@ async def _raise_bucket(
 # --- the registry --------------------------------------------------------------------------------
 
 
-async def _keep(conn: AsyncConnection, client: Client, limit_mb: int, plan: str | None) -> None:
+async def _keep(
+    conn: AsyncConnection, client: Client, limit_mb: int, plan: str | None, *, read: bool = False
+) -> None:
+    """`read`: a daily reading, which may have begun before a Publish raised the limit. It is kept
+    only while the registry still has the limit `client` was read with."""
+    same = " and upload_limit_mb is not distinct from :was" if read else ""
     await conn.execute(
         text(
             "update platform.clients set upload_limit_mb = :mb,"
-            " storage_plan = coalesce(:plan, storage_plan) where id = :id"
+            f" storage_plan = coalesce(:plan, storage_plan) where id = :id{same}"
         ),
-        {"id": client.id, "mb": limit_mb, "plan": plan},
+        {"id": client.id, "mb": limit_mb, "plan": plan}
+        | ({"was": client.upload_limit_mb} if read else {}),
     )
 
 
@@ -244,7 +250,7 @@ async def measure_due(registry: PlatformRegistry, mgmt: httpx.AsyncClient | None
                 limit = await _limit_or_none(mgmt, client)
             async with engine.begin() as conn:
                 if limit is not None:
-                    await _keep(conn, client, limit, plan)
+                    await _keep(conn, client, limit, plan, read=True)
                 await conn.execute(
                     text(
                         "insert into platform.client_storage (client_id, used_bytes,"
