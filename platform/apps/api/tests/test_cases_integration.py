@@ -14,8 +14,10 @@ import asyncio
 import dataclasses
 import json
 import os
+import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,9 +28,10 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import attention, cases, repair, tasks
-from zm_api.context import PlatformRegistry, Resolver
+from zm_api.context import POOL_WAIT, PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
@@ -476,6 +479,23 @@ def test_a_department_list_counts_reached_cases_against_the_cap(
     assert listed() == ([c], "true")
     assert listed(flow="store_launch") == ([c], "true")
     assert b not in listed()[0]
+
+
+@pytest.mark.parametrize(
+    "path", ["/app/cases", "/app/search?q=MX", "/app/activity", "/app/kpis?flow=store_launch"]
+)
+def test_twelve_department_heads_at_once_leave_the_app_answering(world: World, path: str) -> None:
+    """#749: the client's five connections were all held by lists waiting for a second one."""
+    with ThreadPoolExecutor(13) as pool:
+        asked = [pool.submit(world.http.get, path, headers=world.auth("legal2")) for _ in range(12)]
+        slowest = 0.0
+        while not all(f.done() for f in asked):
+            began = time.monotonic()
+            assert world.get("bd1", "/app/me")["name"] == "Bd1"
+            slowest = max(slowest, time.monotonic() - began)
+        assert [f.result().status_code for f in asked] == [200] * 12
+    # a request the lists starve waits POOL_WAIT; a slow runner needs the room below it
+    assert 0 < slowest < POOL_WAIT - 1
 
 
 def test_my_tasks_count_in_the_list(world: World) -> None:
@@ -1096,3 +1116,35 @@ def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
             assert listed("owner") == []
         finally:
             vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
+
+
+def test_a_second_connection_while_holding_one_is_found(nested: list[str]) -> None:
+    """The guard of `conftest.nested`: app code (by its path) that nests, and that doesn't."""
+    app = compile(
+        "async def inner(db):\n"
+        "    async with db.connect():\n"
+        "        pass\n"
+        "async def nests(db):\n"
+        "    async with db.connect():\n"
+        "        await inner(db)\n"
+        "async def in_turn(db):\n"
+        "    await inner(db)\n"
+        "    await inner(db)\n",
+        "/zm_api/made_up.py",
+        "exec",
+    )
+    code: dict[str, Any] = {}
+    exec(app, code)
+
+    async def go(name: str) -> None:
+        engine = create_async_engine(PLATFORM_URL, pool_size=2)
+        await code[name](engine)
+        await engine.dispose()
+
+    asyncio.run(go("in_turn"))
+    assert nested == []
+    asyncio.run(go("nests"))
+    assert nested == [
+        "made_up.inner:2 < made_up.nests:6\n    while holding the one from made_up.nests:5"
+    ]
+    nested.clear()

@@ -207,9 +207,6 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     async def for_task(ctx: Any, uid: Any, task_id: str) -> delegation.Delegation:
         return found
 
-    async def shown(ctx: Any, case_id: Any, fields: Any, defs: Any) -> dict:
-        return {}
-
     saved: list[step_drafts.Shown | None] = [None]
     came = [returned.Returned()]
 
@@ -222,7 +219,6 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     monkeypatch.setattr(delegation, "for_task", for_task)
     monkeypatch.setattr(step_drafts, "for_view", for_view)
     monkeypatch.setattr(returned, "for_view", earlier)
-    monkeypatch.setattr(tasks, "shown_values", shown)
     item = tasks.TaskItem(
         id="t1",
         name="Check",

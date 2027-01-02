@@ -17,6 +17,13 @@ from cryptography.fernet import Fernet, MultiFernet
 # what a log line must never carry: a URL's password (postgresql://user:<pw>@host) and a sealed box
 _DSN_PASSWORD = re.compile(r"(://[^:/?#@\s]*:)[^@\s]+@")
 _SEALED = re.compile(r"gAAAAA[A-Za-z0-9_-]{20,}=*")
+# libpq keywords and auth headers; a pattern to mask, not a credential
+_AFTER = re.compile(  # a quoted value with what is escaped in it, else up to a space or quote
+    r"(?i)\b(password=|bearer\s+)"  # NOSONAR python:S2068
+    r"""(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s"']+)"""
+)
+# JWTs, Supabase / Anthropic / Resend keys
+_KEYS = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*|\b(?:sbp_|sk-ant-|re_)[\w-]{8,}")
 
 
 def _fernet() -> MultiFernet:
@@ -43,9 +50,18 @@ def rotate(token: bytes) -> bytes:
     return _fernet().rotate(token)
 
 
-def scrub(text: str) -> str:
-    """`text` without DSN passwords or sealed boxes: the JSON log formatters' last step."""
-    return _SEALED.sub("***", _DSN_PASSWORD.sub(r"\1***@", text))
+def scrub(value: Any) -> Any:
+    """`value` with every string in it, however deep, without passwords, keys, tokens or sealed
+    boxes: the last step of the JSON log and of Sentry. Anything that isn't plain data is written
+    as text first."""
+    if isinstance(value, dict):
+        return {str(k): scrub(v) for k, v in value.items()}
+    if isinstance(value, list | tuple | set):
+        return [scrub(v) for v in value]
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    text = _SEALED.sub("***", _DSN_PASSWORD.sub(r"\1***@", str(value)))
+    return _KEYS.sub("***", _AFTER.sub(r"\1***", text))
 
 
 # what `cleaned` also takes out: an error text may quote a vendor's answer or a driver's settings

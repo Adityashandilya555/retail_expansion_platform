@@ -1,6 +1,21 @@
 {
   "components": {
     "schemas": {
+      "AcceptIn": {
+        "additionalProperties": false,
+        "properties": {
+          "seen": {
+            "description": "The review's `seen`: what the case said when the user looked.",
+            "title": "Seen",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seen"
+        ],
+        "title": "AcceptIn",
+        "type": "object"
+      },
       "ActivityOut": {
         "properties": {
           "at": {
@@ -1172,13 +1187,14 @@
           },
           "kind": {
             "default": "incident",
-            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but\nthe engine can't go on with this one; no Retry, as it is tried again all the time.",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but\nthe engine can't go on with this one; no Retry, as it is tried again all the time.\n`replaced` (issue 644): nothing is stuck; one person's answer replaced another's although a rule\nreads it, `overwrite`, to accept or correct.",
             "enum": [
               "incident",
               "unsaved",
               "waiting",
               "refused",
-              "unheard"
+              "unheard",
+              "replaced"
             ],
             "title": "Kind",
             "type": "string"
@@ -1194,6 +1210,16 @@
             ],
             "description": "Why. Null for a client admin when the reason is the engine's own, which can carry\ninternals; the worker's reasons are written for people.",
             "title": "Message"
+          },
+          "overwrite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OverwriteOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "since": {
             "format": "date-time",
@@ -2296,6 +2322,15 @@
             "title": "Open Tasks",
             "type": "integer"
           },
+          "overwrites": {
+            "default": [],
+            "description": "Answers one person replaced for another although both steps were open, and a rule reads them\n(issue 644): for a client admin and whoever may correct the field, to accept (`POST\n/app/cases/{code}/overwrites/{id}/accept`) or correct. Gone once either is done.",
+            "items": {
+              "$ref": "#/components/schemas/OverwriteOut"
+            },
+            "title": "Overwrites",
+            "type": "array"
+          },
           "priority": {
             "anyOf": [
               {
@@ -3315,6 +3350,12 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "needs_reason": {
+            "default": false,
+            "description": "A rule reads it, so the submit also says why, in `replace_reason` (issue 644).",
+            "title": "Needs Reason",
+            "type": "boolean"
           },
           "saved": {
             "description": "The case's value now, and `yours`, the one sent: people by name.",
@@ -6026,7 +6067,10 @@
                   "refused",
                   "later_steps",
                   "handover",
-                  "by_rule"
+                  "by_rule",
+                  "asked",
+                  "given",
+                  "too_late"
                 ],
                 "type": "string"
               },
@@ -6034,7 +6078,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it\nlacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its\n`reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.\n`reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`\nwhen the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:\n`by_rule` when someone gave the case back to its flow's rule.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it\nlacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its\n`reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.\n`reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`\nwhen the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:\n`by_rule` when someone gave the case back to its flow's rule. `more_time` (issue 720): `asked`,\n`given`, `refused`, or `too_late` when the step had ended.",
             "title": "Action"
           },
           "at": {
@@ -6104,7 +6148,7 @@
                 "type": "null"
               }
             ],
-            "description": "`corrected`: the field's key and label, and its values (null when hidden from the user).\n`priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed\nit.",
+            "description": "`corrected`: the field's key and label, and its values (null when hidden from the user).\n`priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed\nit. `more_time`: the due dates before and after.",
             "title": "Field"
           },
           "from_name": {
@@ -6150,7 +6194,8 @@
               "details",
               "help_asked",
               "help_answered",
-              "priority"
+              "priority",
+              "more_time"
             ],
             "title": "Kind",
             "type": "string"
@@ -9959,6 +10004,495 @@
         "title": "MissingForm",
         "type": "object"
       },
+      "MoreTimeAgreed": {
+        "properties": {
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "checking": {
+            "description": "Saved, and the step may have ended meanwhile: known within a minute or so.",
+            "title": "Checking",
+            "type": "boolean"
+          },
+          "due": {
+            "description": "The agreed date.",
+            "format": "date-time",
+            "title": "Due",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "was": {
+            "description": "When it was due before anyone gave it more time.",
+            "format": "date-time",
+            "title": "Was",
+            "type": "string"
+          }
+        },
+        "required": [
+          "due",
+          "was",
+          "by_name",
+          "reason",
+          "checking"
+        ],
+        "title": "MoreTimeAgreed",
+        "type": "object"
+      },
+      "MoreTimeAnswer": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why; required for a no.",
+            "title": "Note"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoreTimeWhen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Another date than the one asked for, e.g. fewer days."
+          },
+          "yes": {
+            "title": "Yes",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "yes"
+        ],
+        "title": "MoreTimeAnswer",
+        "type": "object"
+      },
+      "MoreTimeCount": {
+        "properties": {
+          "month": {
+            "description": "Steps given more time in the last 30 days.",
+            "title": "Month",
+            "type": "integer"
+          },
+          "open": {
+            "description": "Open steps with an agreed date.",
+            "title": "Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open",
+          "month"
+        ],
+        "title": "MoreTimeCount",
+        "type": "object"
+      },
+      "MoreTimeIn": {
+        "properties": {
+          "date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Or that day: the step is due when it ends.",
+            "title": "Date"
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "So many days from today.",
+            "title": "Days"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "skip_days_off": {
+            "default": false,
+            "description": "`days` are working days: weekends and the client's holidays aren't counted.",
+            "title": "Skip Days Off",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "MoreTimeIn",
+        "type": "object"
+      },
+      "MoreTimeOut": {
+        "properties": {
+          "agreed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoreTimeAgreed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due"
+          },
+          "ending": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the step ends by itself, as things are.",
+            "title": "Ending"
+          },
+          "ending_does": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject",
+                  "send_back",
+                  "outcome",
+                  "end_stage",
+                  "reject_case",
+                  "close_case"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ending Does"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many more days I may give myself; null: no limit. 0: whatever I send is a request.",
+            "title": "Left"
+          },
+          "may": {
+            "description": "I may give it, or ask for it.",
+            "title": "May",
+            "type": "boolean"
+          },
+          "on_hold": {
+            "title": "On Hold",
+            "type": "boolean"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoreTimeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The one that waits for an answer."
+          },
+          "skip_days_off": {
+            "description": "Whether its own deadline counts working days: the choice to start with.",
+            "title": "Skip Days Off",
+            "type": "boolean"
+          },
+          "why_not": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it can't be given more time at all; null: it can.",
+            "title": "Why Not"
+          }
+        },
+        "required": [
+          "due",
+          "ending",
+          "why_not",
+          "may",
+          "left",
+          "skip_days_off",
+          "on_hold",
+          "agreed",
+          "request"
+        ],
+        "title": "MoreTimeOut",
+        "type": "object"
+      },
+      "MoreTimePreview": {
+        "properties": {
+          "days": {
+            "description": "How many days more that is.",
+            "title": "Days",
+            "type": "integer"
+          },
+          "deciders": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Deciders",
+            "type": "array"
+          },
+          "due": {
+            "description": "When it will be due.",
+            "format": "date-time",
+            "title": "Due",
+            "type": "string"
+          },
+          "ending": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ending"
+          },
+          "ending_does": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject",
+                  "send_back",
+                  "outcome",
+                  "end_stage",
+                  "reject_case",
+                  "close_case"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ending Does"
+          },
+          "gives": {
+            "description": "Sending it gives it; else it is asked of `deciders`.",
+            "title": "Gives",
+            "type": "boolean"
+          },
+          "handed_on": {
+            "description": "An escalation happened already: more time doesn't take that back.",
+            "title": "Handed On",
+            "type": "boolean"
+          },
+          "moves_with_hold": {
+            "description": "The case is on hold and its clock stands still: the date moves on with the rest of it.",
+            "title": "Moves With Hold",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "due",
+          "days",
+          "ending",
+          "gives",
+          "deciders",
+          "handed_on",
+          "moves_with_hold"
+        ],
+        "title": "MoreTimePreview",
+        "type": "object"
+      },
+      "MoreTimeRequest": {
+        "properties": {
+          "answer_by": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who was asked has until then; after that the next in line, and then the step's own ending.\nNull: nobody is waited for, or the worker is behind and hasn't asked the next one yet.",
+            "title": "Answer By"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "due": {
+            "format": "date-time",
+            "title": "Due",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "may_answer": {
+            "title": "May Answer",
+            "type": "boolean"
+          },
+          "mine": {
+            "description": "I asked for it.",
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "by_name",
+          "mine",
+          "reason",
+          "due",
+          "days",
+          "answer_by",
+          "may_answer"
+        ],
+        "title": "MoreTimeRequest",
+        "type": "object"
+      },
+      "MoreTimeSent": {
+        "properties": {
+          "deciders": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Deciders",
+            "type": "array"
+          },
+          "due": {
+            "format": "date-time",
+            "title": "Due",
+            "type": "string"
+          },
+          "state": {
+            "description": "`agreed`: saved, and the step may have ended meanwhile (checking). `too_late`: it had.",
+            "enum": [
+              "asked",
+              "agreed",
+              "done",
+              "refused",
+              "too_late"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "due"
+        ],
+        "title": "MoreTimeSent",
+        "type": "object"
+      },
+      "MoreTimeWhen": {
+        "properties": {
+          "date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Or that day: the step is due when it ends.",
+            "title": "Date"
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "So many days from today.",
+            "title": "Days"
+          },
+          "skip_days_off": {
+            "default": false,
+            "description": "`days` are working days: weekends and the client's holidays aren't counted.",
+            "title": "Skip Days Off",
+            "type": "boolean"
+          }
+        },
+        "title": "MoreTimeWhen",
+        "type": "object"
+      },
       "MoveIn": {
         "additionalProperties": false,
         "properties": {
@@ -10165,6 +10699,149 @@
           }
         },
         "title": "Moved",
+        "type": "object"
+      },
+      "MyAttentionCount": {
+        "properties": {
+          "decide": {
+            "description": "Requests for more time that wait for my decision.",
+            "title": "Decide",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decide"
+        ],
+        "title": "MyAttentionCount",
+        "type": "object"
+      },
+      "MyAttentionItem": {
+        "properties": {
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due"
+          },
+          "ending": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the step ends by itself; of a request: if nobody gives more time.",
+            "title": "Ending"
+          },
+          "ending_does": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject",
+                  "send_back",
+                  "outcome",
+                  "end_stage",
+                  "reject_case",
+                  "close_case"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ending Does"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item"
+          },
+          "kind": {
+            "description": "`decide`: a request for more time waits for me. `ending`: the step ends by itself within a\nday. `late`. `not_taken`: nobody took it for a working day. `asked`: my request waits.",
+            "enum": [
+              "decide",
+              "ending",
+              "late",
+              "not_taken",
+              "asked"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mine": {
+            "description": "I hold it.",
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoreTimeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "task_id",
+          "name",
+          "item",
+          "case_code",
+          "flow",
+          "stage",
+          "mine",
+          "due",
+          "ending",
+          "request"
+        ],
+        "title": "MyAttentionItem",
         "type": "object"
       },
       "NavItem": {
@@ -10686,6 +11363,18 @@
             "description": "Inside a for-each block, the item it is for; null when the user may not see the list.",
             "title": "Item"
           },
+          "more_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its task id when the user may give it more time, or ask for it (issue 720).",
+            "title": "More Time"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -10986,6 +11675,228 @@
           "moves"
         ],
         "title": "OverviewOut",
+        "type": "object"
+      },
+      "OverwriteOut": {
+        "description": "An answer replaced by another person's, for somebody to accept or correct (issue 644).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "changed": {
+            "default": false,
+            "description": "The case says something else by now: `now`, saved by `now_by_name`.",
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "had": {
+            "description": "What it was, and `value`, what replaced it: people by name.",
+            "title": "Had"
+          },
+          "had_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Had By Name"
+          },
+          "hidden": {
+            "default": false,
+            "description": "The field is hidden from this user: neither answer is told.",
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "now": {
+            "title": "Now"
+          },
+          "now_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Now By Name"
+          },
+          "property": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The field's schema on its form, to draw both with.",
+            "title": "Property"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rules": {
+            "default": [],
+            "description": "The rules that read it, in words.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "seen": {
+            "description": "Sent back to accept it: what the case said when this was read.",
+            "title": "Seen",
+            "type": "integer"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "label",
+          "hidden",
+          "had",
+          "value",
+          "changed",
+          "now",
+          "now_by_name",
+          "seen",
+          "had_by_name",
+          "by_name",
+          "reason",
+          "at",
+          "rules",
+          "property",
+          "type",
+          "unit"
+        ],
+        "title": "OverwriteOut",
+        "type": "object"
+      },
+      "Overwritten": {
+        "properties": {
+          "cases": {
+            "title": "Cases",
+            "type": "integer"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "first": {
+            "description": "The step whose answer was replaced; `start`: the case's start form.",
+            "title": "First",
+            "type": "string"
+          },
+          "first_name": {
+            "title": "First Name",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_at": {
+            "format": "date-time",
+            "title": "Last At",
+            "type": "string"
+          },
+          "rules": {
+            "description": "The rules of the live release that read the field, in words; empty: none does.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "then": {
+            "description": "The step that replaced it.",
+            "title": "Then",
+            "type": "string"
+          },
+          "then_name": {
+            "title": "Then Name",
+            "type": "string"
+          },
+          "times": {
+            "title": "Times",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "flow",
+          "field",
+          "label",
+          "first",
+          "first_name",
+          "then",
+          "then_name",
+          "times",
+          "cases",
+          "last_at",
+          "rules"
+        ],
+        "title": "Overwritten",
         "type": "object"
       },
       "OwnerLoginIn": {
@@ -15130,6 +16041,18 @@
             ],
             "title": "Ended At"
           },
+          "ended_case": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True: the case was closed or rejected by this stage (issue 731). No stage has it when a\nperson closed or withdrew the case: it stopped in each `closed` stage that had started.",
+            "title": "Ended Case"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -15643,6 +16566,20 @@
             "description": "A rejection's reason id, when the approval lists reasons (#52): required then, and only\nwith `reject`.",
             "title": "Reason"
           },
+          "replace_reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this replaces an answer another person gave while this step was open, needed where\n`changed` says `needs_reason` (issue 644).",
+            "title": "Replace Reason"
+          },
           "seen": {
             "anyOf": [
               {
@@ -15663,6 +16600,28 @@
             "default": {},
             "title": "Values",
             "type": "object"
+          },
+          "watched": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a decision (`task.decision`), the row (`id`) of each value in the task detail's `watched`\nas the page shows it, null for one with no value: 409 `shown_changed` when one the decision goes\nby is another now. Left out: not compared.",
+            "title": "Watched"
           }
         },
         "title": "SubmitIn",
@@ -15706,7 +16665,7 @@
             "title": "Release Version"
           },
           "status": {
-            "description": "`committed` normally; `pending`/`completed` while a repeated request's first is running.\n`completed` with a 202 (issue 446): the engine took the step; its details are still being\nsaved.",
+            "description": "`committed` normally; `pending`/`completed` while a repeated request's first is running.\n`completed` with a 202 (issue 446): the engine took the step; its details are still being\nsaved. `pending` with a 202: it is saved and still on its way to the engine.",
             "enum": [
               "pending",
               "completed",
@@ -16169,6 +17128,22 @@
           },
           "task": {
             "$ref": "#/components/schemas/TaskItem"
+          },
+          "watched": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/WatchedOut"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "default": {},
+            "description": "The case's newest value of each field on the page, null without one: a later read that has\nanother row says a value changed under an open page. A decision sends the ids back.",
+            "title": "Watched",
+            "type": "object"
           }
         },
         "required": [
@@ -18226,6 +19201,42 @@
         "title": "WaiveIn",
         "type": "object"
       },
+      "WatchedOut": {
+        "description": "The case's newest value of a field on the page: which row it is, and who saved it when.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "value": {
+            "description": "Only of one that is in neither `show` nor `given`: a field this form fills, or what a locked\none takes its value from. People by name.",
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "by_name"
+        ],
+        "title": "WatchedOut",
+        "type": "object"
+      },
       "WebhookOut": {
         "properties": {
           "key": {
@@ -18661,7 +19672,7 @@
     },
     "/app/admin/attention": {
       "get": {
-        "description": "The cases a failed step holds up, the longest wait first. Client admins only.",
+        "description": "The cases a failed step holds up, and the answers one person replaced for another (issue\n644), the longest wait first. Client admins only.",
         "operationId": "get_attention_app_admin_attention_get",
         "responses": {
           "200": {
@@ -18762,6 +19773,38 @@
           }
         },
         "summary": "Get Missing Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/more-time": {
+      "get": {
+        "description": "How many steps were given more time (issue 720), for the client admin.",
+        "operationId": "count_more_time_app_admin_attention_more_time_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoreTimeCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Count More Time",
         "tags": [
           "app"
         ]
@@ -21160,6 +22203,74 @@
         ]
       }
     },
+    "/app/attention": {
+      "get": {
+        "description": "What waits for me: requests to decide, steps late, about to end or not taken, and what I\nasked (issue 720).",
+        "operationId": "my_needs_attention_app_attention_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MyAttentionItem"
+                  },
+                  "title": "Response My Needs Attention App Attention Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "My Needs Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/attention/count": {
+      "get": {
+        "description": "How many requests wait for my decision, for the menu.",
+        "operationId": "count_my_attention_app_attention_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyAttentionCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Count My Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/case-code": {
       "get": {
         "description": "The case a code names, by its case code or its business code (issue 482), as\n`GET /cases/{code}` finds it: for a code with a `/`, which no path can hold. 404 likewise.",
@@ -22476,6 +23587,61 @@
           }
         },
         "summary": "Get Case Approvals",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/overwrites/{review}/accept": {
+      "post": {
+        "description": "What the case says may stand, though one person's answer replaced another's (issue 644). 404\nfor a case out of the user's scope, a review that isn't theirs to close, or one that is closed;\n409 when the value changed since they looked.",
+        "operationId": "accept_overwrite_app_cases__code__overwrites__review__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "review",
+            "required": true,
+            "schema": {
+              "title": "Review",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Accept Overwrite",
         "tags": [
           "app"
         ]
@@ -23970,6 +25136,60 @@
         ]
       }
     },
+    "/app/more-time/{request}/answer": {
+      "post": {
+        "description": "Yes, yes to another date, or no with a reason. 403 when it isn't mine to answer, 409 once it\nwas answered, its step ended or changed.",
+        "operationId": "answer_more_time_app_more_time__request__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoreTimeAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoreTimeSent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Answer More Time",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/notifications": {
       "get": {
         "description": "My last 50 in-app notifications, newest first (`unread=true`: only the unread).",
@@ -24946,9 +26166,191 @@
         ]
       }
     },
+    "/app/tasks/{task_id}/more-time": {
+      "get": {
+        "description": "An open step's deadline, who moved it, and what I may do about it (issue 720).",
+        "operationId": "get_more_time_app_tasks__task_id__more_time_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoreTimeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get More Time",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Gives an open step a new due date, or asks whoever decides for it. 403 for someone who can do\nneither, 409 when it can't be moved or changed meanwhile, 422 for a date that gives no more time\nor more than anyone may give.",
+        "operationId": "give_more_time_app_tasks__task_id__more_time_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoreTimeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoreTimeSent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Give More Time",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/more-time/preview": {
+      "get": {
+        "description": "The exact due date and ending a choice makes, and whether I give it or ask for it: shown\nbefore anyone confirms. Refusals are those of the real one. While a request waits it shows what\nanswering with that date gives.",
+        "operationId": "preview_more_time_app_tasks__task_id__more_time_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 730,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Days"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "skip_days_off",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Skip Days Off",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoreTimePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview More Time",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/tasks/{task_id}/submit": {
       "post": {
-        "description": "Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the\nfirst result instead of submitting again. 202 \"Taken; its details are being saved\" when the\nengine took the step but its values aren't written yet (issue 446); 409 \"The previous step's\ndetails are still being saved\" while another step of the case is in that state.",
+        "description": "Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the\nfirst result instead of submitting again, so keep the key until an answer comes. 202\n\"Taken; its details are being saved\" when the\nengine took the step but its values aren't written yet (issue 446); 409 \"The previous step's\ndetails are still being saved\" while another step of the case is in that state.",
         "operationId": "submit_task_app_tasks__task_id__submit_post",
         "parameters": [
           {
@@ -29482,6 +30884,54 @@
           }
         },
         "summary": "Get Moves",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/overwritten": {
+      "get": {
+        "description": "Where one step replaced another's answer in this client's cases, most often first. Names and\ncounts only, never a value.",
+        "operationId": "get_overwritten_owner_clients__client_id__overwritten_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Overwritten"
+                  },
+                  "title": "Response Get Overwritten Owner Clients  Client Id  Overwritten Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Overwritten",
         "tags": [
           "owner"
         ]

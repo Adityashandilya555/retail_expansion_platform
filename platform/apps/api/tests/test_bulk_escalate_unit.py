@@ -25,6 +25,8 @@ from zm_api import (
 from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, GRANT, broadcast_message
 
+from .conftest import lock_free
+
 ASHA = uuid.uuid4()
 ORG = {
     "departments": [
@@ -933,3 +935,4 @@ def unlocked(monkeypatch: pytest.MonkeyPatch) -> None:
         return SimpleNamespace(code=code, archived_at=None)
 
     monkeypatch.setattr(endings, "locked", locked)
+    lock_free(monkeypatch)

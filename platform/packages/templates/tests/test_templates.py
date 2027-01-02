@@ -172,9 +172,10 @@ def test_each_department_page_is_its_recipe_scoped_to_its_stages(name: str) -> N
     for dept, page in pages.items():
         assert page["key"] in nav
         assert blocks(page, "hero") == ["kpi_strip"]
-        assert blocks(page, "main") == ["task_inbox", "case_table"]
+        assert blocks(page, "main") == ["task_inbox"]
         assert blocks(page, "aside") == ["stage_pipeline"]
-        inbox, table = (b["props"] for b in page["regions"]["main"])
+        assert blocks(page, "below") == ["case_table"]  # as wide as the page (issue 731)
+        [inbox, table] = (b["props"] for k in ("main", "below") for b in page["regions"][k])
         assert inbox["scope"] == "team" and table["stages"] == stages[dept]
         tiles = page["regions"]["hero"][0]["props"]["tiles"]
         assert {t["stage"] for t in tiles if t["kind"] == "in_stage"} <= set(stages[dept])

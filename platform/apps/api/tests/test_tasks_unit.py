@@ -46,7 +46,7 @@ from zm_schema import approvals as policy
 from zm_schema import forms as form_rules
 from zm_schema import migrate
 
-from .conftest import bearer, token
+from .conftest import bearer, lock_free, token
 
 START = {
     "site_name": "Indiranagar",
@@ -1883,6 +1883,7 @@ class InboxEngine:
         self.found = found
         self.queries: list[dict] = []
         self.follow_ups: list[tuple[str, Any]] = []
+        self.holder: str | None = None
 
     async def all_tasks(self, query: dict) -> list[dict]:
         self.queries.append(query)
@@ -1899,6 +1900,9 @@ class InboxEngine:
 
     async def process_instances(self, ids: list[str]) -> list[dict]:
         return [{"id": "p1", "businessKey": "C-1"}]
+
+    async def get_task(self, task_id: str) -> dict:
+        return {"assignee": self.holder}
 
     async def set_follow_up(self, task_id: str, at: Any) -> None:
         self.follow_ups.append((task_id, at))
@@ -1996,7 +2000,11 @@ def held_view(me: tasks.Person, assignee: str | None, holder_name: str | None = 
         form_key=None,
     )
     return SimpleNamespace(
-        item=item, task={"id": "t1", "assignee": assignee}, assignee_name=holder_name, me=me
+        item=item,
+        task={"id": "t1", "assignee": assignee},
+        assignee_name=holder_name,
+        me=me,
+        case=SimpleNamespace(id=None),
     )
 
 
@@ -2019,8 +2027,10 @@ def test_follow_up_only_by_the_assignee_and_moves_to_later(
         return views[task_id]
 
     monkeypatch.setattr(tasks, "open_task", open_task)
+    lock_free(monkeypatch)
     views["mine"] = held_view(me, str(me.id))
     views["free"] = held_view(me, None)
+    engine.holder = str(me.id)
     views["theirs"] = held_view(me, str(uuid.uuid4()), "Ravi")
 
     item = asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
@@ -2038,6 +2048,9 @@ def test_follow_up_only_by_the_assignee_and_moves_to_later(
     assert e.value.errors[0].path == "/at"
     with pytest.raises(NotFound):
         asyncio.run(tasks.set_follow_up(ctx, me.id, "elsewhere", later))
+    engine.holder = "ravi"  # since it was opened (issue 858)
+    with pytest.raises(errors.Conflict, match="changed hands just now"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
     assert len(engine.follow_ups) == 2  # none of the refusals reached Operaton
 
 
@@ -2076,8 +2089,8 @@ def test_a_multiple_user_field_is_sent_to_the_engine_as_a_comma_list() -> None:
 
 
 def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#250: `team` also asks Operaton for each team member's `candidateUser` tasks, so a step
-    naming people (not a group) shows to the lead."""
+    """#250: `team` also has the tasks offered to a team member by name, so a step naming people
+    (not a group) shows to the lead: in one query, however many they are (issue 720)."""
     lead = tasks.Person(uuid.uuid4(), {"bd": 2})
     ana, raj = uuid.uuid4(), uuid.uuid4()
     t = op_task("review", candidates=[str(ana)])
@@ -2099,11 +2112,17 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(tasks.releases, "active_release", active)
     monkeypatch.setattr(tasks, "team_members", members)
+
+    async def named(conn: Any, people: Any, groups: Any, case: Any) -> list[str]:
+        assert set(people) == {ana, raj} and set(groups) == {"bd__L1", "bd__L2"} and case is None
+        return [t["id"]]
+
+    monkeypatch.setattr(team, "_offered_by_name", named)
     monkeypatch.setattr(team, "_policies", none)
     monkeypatch.setattr(scope, "viewer", everything)
     asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
-    asked = {q.get("candidateUser") for q in engine.queries}
-    assert {str(ana), str(raj)} <= asked
+    assert [q["taskIdIn"] for q in engine.queries if "taskIdIn" in q] == [[t["id"]]]
+    assert not any("candidateUser" in q for q in engine.queries[:2])
 
 
 class _Created:

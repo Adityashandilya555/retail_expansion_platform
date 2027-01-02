@@ -642,7 +642,8 @@ def test_users_get_the_published_ui_for_their_departments(clients: Clients) -> N
     assert legal["client"] == {**LOOK, "theme": "quartz"}
     assert [n["page"] for n in legal["nav"]] == ["home", "sites", "legal"]
     page = next(p for p in legal["pages"] if p["key"] == "legal")
-    assert [b["block"] for b in page["regions"]["main"]] == ["task_inbox", "case_table"]
+    assert [b["block"] for b in page["regions"]["main"]] == ["task_inbox"]
+    assert [b["block"] for b in page["regions"]["below"]] == ["case_table"]  # issue 731
     assert legal["flows"][0]["case_label"] == "Site"
     assert "legal" not in [n["page"] for n in bd["nav"]] + [p["key"] for p in bd["pages"]]
 

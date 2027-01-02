@@ -3,7 +3,8 @@
 export { BlocksApi, caseQuery, fileApi, peopleLoader, tasksQuery, uniqueChecker, useBlocksApi } from "./api";
 export { BrandImages, useBrandImage, type BrandImageResolver } from "./brand";
 export { CaseCode, heldBy } from "./cases";
-export { Reassign } from "../blocks/case_tasks/Block";
+export { senderOf, stopSending } from "./sender";
+export { AnswerMoreTime, MoreTime, Reassign } from "../blocks/case_tasks/Block";
 export { PlainInput } from "./PlainInput";
 export { PageRenderer, PointAtBlocks, casePageFor, defaultCasePage, type PointedBlock } from "./PageRenderer";
 export { StartCase } from "./StartCase";
@@ -21,3 +22,4 @@ export {
   type LayoutProps,
   type UiPage,
 } from "./registry";
+export { Replaced, type Overwrite } from "./Replaced";

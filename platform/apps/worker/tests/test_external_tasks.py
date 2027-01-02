@@ -513,7 +513,8 @@ def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear(
     assert "failing_since = coalesce(failing_since, now())" in sql
     (line,) = [json.loads(JsonFormatter().format(r)) for r in caplog.records]  # as it is read
     assert "MX-0007" in line["msg"] and "open_vendor" in line["msg"]
-    assert "Unknown property" in line["msg"], line["msg"]
+    # its type and status; the engine's own words can quote a value, so they stay with the link
+    assert line["msg"].endswith(": ProcessEngineException, answered 500"), line["msg"]
     listed, _, _ = _told(wrong, _link(result="completed", failures=3))  # on Needs attention by now
     asyncio.run(listed)
     assert len(caplog.records) == 1

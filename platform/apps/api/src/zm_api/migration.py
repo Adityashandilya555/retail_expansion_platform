@@ -65,6 +65,7 @@ from zm_api import (
     missing_details,
     one_value,
     org_moves,
+    quiet,
     reassign,
     recheck,
     releases,
@@ -1720,7 +1721,7 @@ async def reopen_stage(ctx: ClientContext, by: UUID, code: str, stage: str, reas
     except ApiError as e:
         return f"Not reopened: {e.detail or e}"
     except Exception as e:  # a transport error: say so, the next cases still run
-        log.warning("reopen failed", extra={"code": code, "error": repr(e)})
+        log.warning("reopen failed", extra={"code": code, "error": quiet.named(e)})
         return "Not reopened: the process engine didn't answer; reopen it by hand"
 
 
@@ -1834,7 +1835,7 @@ async def start(
                     at = f" in {r.code}"
                     # in the case's turn: the engine refuses a step that ends as its stage is
                     # written to
-                    async with reassign.moving(ctx, ids_of[r.code]):
+                    async with reassign.moving(ctx, ids_of[r.code], on=lock):
                         await give(r)
             # from here until the move is recorded nobody changes them: a step sent in between
             # wouldn't know that the engine has its case on `new` (`on_the_way`)
@@ -2232,7 +2233,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
         # #410: one reader finishes the move at a time, so the first one opens the new gates
         # before recording it; a pass cut off before that left it running, and the next opens
         # what is still closed (`open_gates` opens nothing twice). The others don't wait for it:
-        # each would keep a connection, and the one at work needs a second
+        # each would keep a connection
         lock = {"k": f"zm_move_done:{move.id}"}
         mine = await conn.execute(text("select pg_try_advisory_xact_lock(hashtext(:k))"), lock)
         if not mine.scalar_one():
@@ -2257,7 +2258,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
                         "%s: the move to v%s couldn't tell the engine all it brings: %s",
                         r.code,
                         new.version,
-                        e.upstream_message,
+                        e.fault,
                     )
                 except NotFound:  # it ended meanwhile
                     pass
@@ -2266,7 +2267,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
             for r in went:
                 if r.flow_key in bring:
                     where = (r.flow_key, r.code, r.process_instance_id)
-                    async with reassign.moving(ctx, r.id):
+                    async with reassign.moving(ctx, r.id, on=conn):
                         await tried(r, _send_answers(ctx, conn, old, new, move.started_at, r))
                         await tried(r, open_gates(ctx.operaton, old, new, *where))
                         await tried(r, keep_undoable(ctx.operaton, old, new, *where))

@@ -62,7 +62,7 @@ test("?tab=tasks&task=<id> opens the DD checklist inline; submitting removes it 
   expect(screen.getByRole("table", { name: "Decision history" })).toBe(history); // same table: no reload
   await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`)); // the router may apply it a moment later
   expect(await screen.findByText("Fill DD checklist is done.")).toBeDefined(); // the toast
-  expect(sent).toEqual({ draft_version: 0, seen: {}, values: { dd_title_doc: true } });
+  expect(sent).toEqual({ draft_version: 0, watched: {}, seen: {}, values: { dd_title_doc: true } });
   const post = calls.find((c) => c.method === "POST");
   expect(post?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
 });
@@ -203,7 +203,7 @@ test("a document slot uploads for the task, lists the case's versions and submit
   expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report", "dd_report"]);
 
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ draft_version: 0, seen: {}, values: { dd_report: DD_VALUE } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, watched: {}, seen: {}, values: { dd_report: DD_VALUE } }));
 });
 
 test("a workspace without Storage: the slot says uploads aren't available", async () => {
@@ -245,7 +245,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   await user.click(picker);
   await user.click(await screen.findByRole("option", { name: /Asha Rao/ }));
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ draft_version: 0, seen: {}, values: { design_exec: "u-asha" } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, watched: {}, seen: {}, values: { design_exec: "u-asha" } }));
   const people = calls.find((c) => new URL(c.url).pathname === "/app/fields/design_exec/people");
   expect(new URL(people?.url ?? "").searchParams.get("task_id")).toBe("t-alloc");
 });
@@ -540,7 +540,7 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
     expect(sent).toEqual({
       values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
       reason: "title",
-      draft_version: 0,
+      draft_version: 0, watched: {},
       seen: {},
     }),
   );
@@ -718,6 +718,34 @@ test("a value saved since the step was opened is shown beside mine, and replaced
   await user.click(await screen.findByRole("button", { name: "Replace with mine" })); // changed once more: asked again
   await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`));
   expect(sent.slice(2)).toEqual([{ dd_title_doc: 7, note: 4 }, { dd_title_doc: 8, note: 4 }]);
+});
+
+test("issue 644: where a rule reads it, replacing someone's answer takes a reason", async () => {
+  const sent: { replace_reason?: string; seen: unknown }[] = [];
+  const asked = { type: "about:blank", title: "Conflict", status: 409, code: "value_changed", changed: [{ field: "dd_title_doc", label: "Title document clear", saved: false, yours: true, by_name: "Asha Rao", at: "2026-12-24T09:00:00Z", seen: 7, needs_reason: true }] };
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => ({ ...sampleTask, seen: { dd_title_doc: 3 } }),
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        sent.push((await r.json()) as { seen: unknown });
+        return sent.length === 1 ? Response.json(asked, { status: 409 }) : { submission_id: "s", status: "committed", case_id: "c", release_version: 1, message: null };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  const form = await screen.findByRole("group", { name: "Fill DD checklist" });
+  await user.click(within(within(form).getByRole("radiogroup", { name: "Title document clear" })).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Someone else answered this too" }));
+  const replace = dialog.getByRole("button", { name: "Replace with mine" });
+  expect(replace).toHaveProperty("disabled", true);
+  await user.type(dialog.getByRole("textbox", { name: /Why is yours right/ }), " I saw the original ");
+  await expectNoAxeViolations();
+  await user.click(replace);
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]).toMatchObject({ seen: { dd_title_doc: 7 }, replace_reason: "I saw the original" });
 });
 
 test("Release gives a held step back, and an error from the API shows", async () => {
@@ -1296,7 +1324,84 @@ test("issue 481: an approver sees the clash and must say why both may have the v
   await expectNoAxeViolations();
   await user.type(why, "Same landlord");
   await user.click(approve);
-  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, seen: {}, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
+  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, watched: {}, seen: {}, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
+});
+
+const TITLE = "Title document clear";
+const answerYes = async (user: ReturnType<typeof userEvent.setup>) => {
+  const form = await screen.findByRole("group", { name: "Fill DD checklist" });
+  await user.click(within(within(form).getByRole("radiogroup", { name: TITLE })).getByRole("radio", { name: "Yes" }));
+};
+
+test("a submit whose reply is lost goes again with the same key, and is done once", async () => {
+  const sent: { key: string | null; body: string }[] = [];
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => sampleTask,
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        sent.push({ key: r.headers.get("Idempotency-Key"), body: await r.text() });
+        if (sent.length === 1) throw new TypeError("Failed to fetch"); // it landed; its reply didn't come back
+        return committed;
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await answerYes(user);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText(/^Weak connection\. Still sending/)).toBeDefined();
+  expect(await screen.findByText("Fill DD checklist is done.", {}, { timeout: 3000 })).toBeDefined();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+});
+
+test("after an answer that says nothing of it (401) the next press keeps the key; after a clear refusal it is a new submission", async () => {
+  const keys: (string | null)[] = [];
+  const answers = [problem(401), problem(409), committed];
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => sampleTask,
+      "POST /app/tasks/t-dd/submit": (r) => {
+        keys.push(r.headers.get("Idempotency-Key"));
+        return answers.shift();
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await answerYes(user);
+  for (const n of [1, 2, 3]) {
+    await user.click(await screen.findByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(keys).toHaveLength(n));
+  }
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[1]);
+});
+
+test("answers changed after such an answer don't go under the old key: what became of the first is asked first", async () => {
+  const sent: { key: string | null; title: unknown }[] = [];
+  const answers = [problem(401), committed];
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => sampleTask,
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        sent.push({ key: r.headers.get("Idempotency-Key"), title: ((await r.json()) as { values: Record<string, unknown> }).values.dd_title_doc });
+        return answers.shift();
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await answerYes(user);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  await user.click(within(screen.getByRole("radiogroup", { name: TITLE })).getByRole("radio", { name: "No" }));
+  await user.click(await screen.findByRole("button", { name: "Submit" }));
+  expect(await screen.findByText(/What you changed since wasn't sent/)).toBeDefined();
+  expect(sent[1]).toEqual(sent[0]); // the first press's answers, under its key
 });
 
 const request = { id: "md-1", name: "Fire NOC number", stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false, kind: "missing_details" as const };

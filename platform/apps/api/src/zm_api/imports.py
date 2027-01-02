@@ -42,6 +42,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
@@ -1382,7 +1383,7 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
         importer = await tasks.person(conn, uid)
     imported = skipped = failed = 0
     errors: list[str] = []
-    for p in planned[batch.position : upto]:
+    for n, p in enumerate(planned[batch.position : upto], batch.position):
         if p.plan.action != "import":
             if p.plan.action == "skip":
                 skipped += 1
@@ -1416,6 +1417,11 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
         except ApiError as e:
             failed += 1
             errors.append(f"Row {p.plan.row}: {e.detail}")
+        except PoolTimeout:  # #749: what is done counts, and the next batch goes on from this row
+            if n == batch.position:
+                raise
+            upto = n
+            break
     if batch.kind == "people" and upto == batch.total:
         # managers once every row is in, so a manager later in the sheet exists
         errors += await _managers(ctx, [p for p in planned if p.plan.action != "refuse"])
@@ -1454,7 +1460,14 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     )
 
 
-WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignments")
+WORK = (
+    "submissions",
+    "comments",
+    "value_corrections",
+    "files",
+    "task_reassignments",
+    "deadline_extensions",
+)
 """Tables whose rows on a case mean someone worked on it: undo refuses then (deleting the case
 would delete them too)."""
 

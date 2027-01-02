@@ -167,11 +167,13 @@
           {"block": "kpi_strip", "props": {"flow": "store_launch", "tiles": [{"kind": "in_stage", "stage": "site_hunt"}, {"kind": "awaiting_me"}, {"kind": "overdue"}]}}
         ],
         "main": [
-          {"block": "task_inbox", "props": {"scope": "team"}},
-          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["site_hunt"]}}
+          {"block": "task_inbox", "props": {"scope": "team"}}
         ],
         "aside": [
           {"block": "stage_pipeline", "props": {"flow": "store_launch"}}
+        ],
+        "below": [
+          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["site_hunt"]}}
         ]
       }},
       {"key": "legal", "layout": "standard", "department": "legal", "regions": {
@@ -179,11 +181,13 @@
           {"block": "kpi_strip", "props": {"flow": "store_launch", "tiles": [{"kind": "in_stage", "stage": "statutory"}, {"kind": "awaiting_me"}, {"kind": "overdue"}]}}
         ],
         "main": [
-          {"block": "task_inbox", "props": {"scope": "team"}},
-          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["statutory"]}}
+          {"block": "task_inbox", "props": {"scope": "team"}}
         ],
         "aside": [
           {"block": "stage_pipeline", "props": {"flow": "store_launch"}}
+        ],
+        "below": [
+          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["statutory"]}}
         ]
       }},
       {"key": "design", "layout": "standard", "department": "design", "regions": {
@@ -191,11 +195,13 @@
           {"block": "kpi_strip", "props": {"flow": "store_launch", "tiles": [{"kind": "in_stage", "stage": "store_design"}, {"kind": "awaiting_me"}, {"kind": "overdue"}]}}
         ],
         "main": [
-          {"block": "task_inbox", "props": {"scope": "team"}},
-          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["store_design"]}}
+          {"block": "task_inbox", "props": {"scope": "team"}}
         ],
         "aside": [
           {"block": "stage_pipeline", "props": {"flow": "store_launch"}}
+        ],
+        "below": [
+          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["store_design"]}}
         ]
       }},
       {"key": "budget", "layout": "standard", "department": "budget", "regions": {
@@ -203,11 +209,13 @@
           {"block": "kpi_strip", "props": {"flow": "store_launch", "tiles": [{"kind": "in_stage", "stage": "capex"}, {"kind": "awaiting_me"}, {"kind": "overdue"}]}}
         ],
         "main": [
-          {"block": "task_inbox", "props": {"scope": "team"}},
-          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["capex"]}}
+          {"block": "task_inbox", "props": {"scope": "team"}}
         ],
         "aside": [
           {"block": "stage_pipeline", "props": {"flow": "store_launch"}}
+        ],
+        "below": [
+          {"block": "case_table", "props": {"flow": "store_launch", "stages": ["capex"]}}
         ]
       }},
       {"key": "store", "layout": "case", "flow": "store_launch", "regions": {

@@ -313,6 +313,10 @@ class Line:
     due: datetime | None = None
     due_hidden: bool = False
     """A date field the viewer may not see is its deadline, so `due` is None."""
+    key: str = ""
+    """Its task definition key."""
+    more_time: bool = False
+    """The viewer may give it more time, or ask for it (issue 720)."""
 
 
 def _sla(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -345,6 +349,7 @@ def line_of(
         item=None if tasks.for_each_field(workflow, step.key) in hidden else item.item,
         due=None if secret else item.due,
         due_hidden=secret,
+        key=step.key,
     )
 
 

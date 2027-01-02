@@ -270,3 +270,34 @@ def test_a_cleared_answer_is_not_computed_with(world: World) -> None:
     assert world.changes(code, "variance")[-1] == (10, None, "st_launch")
     world.submit("asha", code, loi_rent=100, budget=80, terms="T")
     assert world.changes(code, "variance")[-1] == (10, None, "st_launch")
+
+
+def test_a_locked_answer_that_changed_under_the_page_is_looked_at_again(world: World) -> None:
+    """Issue 693: the page shows the terms in a field nobody can edit; the decision would be taken
+    over others, which whoever sent it never saw."""
+    code = world.start()
+    world.submit("asha", code, loi_rent=100, budget=50, terms="As per LOI")
+
+    def send(page: Any) -> Any:
+        watched = {k: v and v["id"] for k, v in page["watched"].items()}
+        return world.http.post(
+            f"/app/tasks/{page['task']['id']}/submit",
+            json={"values": {"actual": 40}, "outcome": "done", "watched": watched},
+            headers={**world.auth("finn"), "Idempotency-Key": str(uuid.uuid4())},
+        )
+
+    page = world.step("finn", code)
+    assert page["watched"]["terms"]["value"] == "As per LOI"
+    assert page["show_labels"]["terms"] == "Terms"
+    vault_sql(
+        "pilot",
+        "insert into app.case_values (case_id, field, value, release_version)"
+        " select id, 'terms', '\"Other\"', release_version from app.cases where code = %s",
+        code,
+    )
+    late = send(page)
+    assert (late.status_code, late.json()["code"]) == (409, "shown_changed"), late.text
+    assert late.json()["detail"].startswith("Terms changed since")
+    page = world.step("finn", code)
+    assert page["prefill"]["agreed_terms"] == "Other"
+    assert send(page).status_code == 200

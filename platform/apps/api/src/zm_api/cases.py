@@ -18,7 +18,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Collection, Container, Iterable, Mapping
+from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -35,6 +35,7 @@ from zm_api import (
     escalate,
     holders,
     hooks,
+    overwrite_reviews,
     pauses,
     reassign,
     releases,
@@ -92,6 +93,8 @@ class Stage:
     """When an open stage is overdue (`Targets`); None without a target."""
     triggers: list[TriggerOut] | None = None
     """What it waits for and what of that is met (issue 549); only an open case's own page."""
+    ended_case: bool | None = None
+    """Its own step or rejection ended the case (issue 731); the stages beside it were cut short."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -210,12 +213,15 @@ def stage_states(
             state = "rejected" if ending.startswith("reject") else "closed"
         elif k in later:
             state = "queued"
+        # never reached, or a repair took it back (issue 731): no start of its own, also once closed
+        waits = state == "queued"
         # issue 220, or closed by a person (#526, no stage named): it won't run now
         if status in ("withdrawn", "closing", "closed") and state == "queued":
             state = "closed"
-        since = None if state == "queued" else (started or {}).get(f"m_{k}")
-        began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
-        ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
+        since = None if waits else (started or {}).get(f"m_{k}")
+        run = None if waits else a
+        began = mine[0] if mine else time_or_none(run.get("startTime") if run else since)
+        ended = mine[1] if mine else time_or_none(run.get("endTime") if run else None)
         if mine is None and state in ("done", "rejected") and (a is None or a.get("whole")):
             # a run's own end stays: a stage that rejects the case was cut short, and `ends` has
             # only its earlier runs
@@ -230,6 +236,7 @@ def stage_states(
                 ended_at=ended,
                 via=s.get("via"),
                 via_name=s.get("via_name"),
+                ended_case=True if k == closing else None,
             )
         )
     return out
@@ -871,6 +878,7 @@ async def list_cases(
     # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
     # instance's activities.
     activities = await _closed_activities(ctx, closed)
+    repaired = await _repaired(ctx, closed)
     limit = asyncio.Semaphore(CLOSED_READS)
 
     async def expand(c: tasks.Case, flow_def: Mapping[str, Any]) -> None:
@@ -920,6 +928,7 @@ async def list_cases(
                             variables,
                             activities.get(c.process_instance_id),
                             created.get(c.process_instance_id),
+                            repaired=repaired.get(c.id),
                             imported=imported.get(c.id),
                             ends=ends.get(c.id),
                         ),
@@ -977,15 +986,14 @@ async def viewer(
         archived = None
     async with ctx.db.connect() as conn:
         who = await scope.viewer(conn, user_id, levels, {t.case_code for t in inbox})
-        if who.scope != "department":
-            return who
-        found = await _reached(ctx, conn, who.departments, only, limit, flow, archived)
-        return replace(who, reached=frozenset(found))
+    if who.scope != "department":
+        return who
+    found = await _reached(ctx, who.departments, only, limit, flow, archived)
+    return replace(who, reached=frozenset(found))
 
 
 async def _reached(
     ctx: ClientContext,
-    conn: AsyncConnection,
     departments: frozenset[str],
     only: tasks.Case | None,
     limit: int | None = None,
@@ -1002,17 +1010,22 @@ async def _reached(
     `all_tasks`, so no case is skipped for being late in the queue. Those candidates, newest
     first, go to history one HISTORY_CHUNK at a time until `limit` of them are found to have
     reached (the later ones can't be among a list's newest `limit`) or they run out.
+    Holds a connection only for each read, never for an engine call or `_items`, which takes one
+    of its own: a few at once would hold the client's whole pool and wait for each other (#749).
     shortcut: keep the reached stages in the vault (set on commit) if lists get slow."""
     if not departments:
         return set()
     if only is not None:
-        rows = await conn.execute(
-            text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
-        )
+        async with ctx.db.connect() as conn:
+            found = await conn.execute(
+                text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
+            )
+            rows = list(found.mappings())
     else:
-        every = await tasks._workflows(
-            conn, (await conn.execute(text("select version from app.releases"))).scalars()
-        )
+        async with ctx.db.connect() as conn:
+            every = await tasks._workflows(
+                conn, (await conn.execute(text("select version from app.releases"))).scalars()
+            )
         # the steps of the departments' stages, of every stage downstream of them or parallel to
         # them (any stage that isn't strictly before one), in any release
         keys: set[str] = set()
@@ -1053,37 +1066,39 @@ async def _reached(
         # a site imported at a stage (#258, `app.case_stage_imports`) is past it too; the table
         # may not exist yet
         imports = ""
-        if (
-            await conn.execute(text("select to_regclass('app.case_stage_imports') is not null"))
-        ).scalar():
-            imports = (
-                " or exists (select 1 from app.case_stage_imports i"
-                " where i.case_id = app.cases.id and i.stage = any(:past))"
+        async with ctx.db.connect() as conn:
+            if (
+                await conn.execute(text("select to_regclass('app.case_stage_imports') is not null"))
+            ).scalar():
+                imports = (
+                    " or exists (select 1 from app.case_stage_imports i"
+                    " where i.case_id = app.cases.id and i.stage = any(:past))"
+                )
+            # a submission counts by its step's stage in the release, not by who sent it
+            found = await conn.execute(
+                text(
+                    f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
+                    " or flow_key = :f) and (cast(:archived as boolean) is null"
+                    " or (archived_at is not null) = :archived) and (code = any(:open)"
+                    " or exists (select 1 from app.submissions s where s.case_id = app.cases.id"
+                    " and s.status = 'committed'"
+                    " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
+                    + imports
+                    + ") order by created_at desc, code desc"
+                ),
+                {
+                    "open": sorted(open_codes),
+                    "keys": sorted(keys),
+                    "f": flow,
+                    "archived": archived,
+                    **({"past": sorted(past)} if imports else {}),
+                },
             )
-        # a submission counts by its step's stage in the release, not by who sent it
-        rows = await conn.execute(
-            text(
-                f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                " or flow_key = :f) and (cast(:archived as boolean) is null"
-                " or (archived_at is not null) = :archived) and (code = any(:open)"
-                " or exists (select 1 from app.submissions s where s.case_id = app.cases.id"
-                " and s.status = 'committed'"
-                " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
-                + imports
-                + ") order by created_at desc, code desc"
-            ),
-            {
-                "open": sorted(open_codes),
-                "keys": sorted(keys),
-                "f": flow,
-                "archived": archived,
-                **({"past": sorted(past)} if imports else {}),
-            },
-        )
-    candidates = [tasks.Case(**r) for r in rows.mappings()]
+            rows = list(found.mappings())
+    candidates = [tasks.Case(**r) for r in rows]
     out: set[str] = set()
     for i in range(0, len(candidates), HISTORY_CHUNK):
-        out |= await _reach_of(ctx, conn, departments, candidates[i : i + HISTORY_CHUNK])
+        out |= await _reach_of(ctx, departments, candidates[i : i + HISTORY_CHUNK])
         if limit is not None and len(out) >= limit:
             break
     return out
@@ -1091,12 +1106,22 @@ async def _reached(
 
 async def _reach_of(
     ctx: ClientContext,
-    conn: AsyncConnection,
     departments: frozenset[str],
     found: list[tasks.Case],
 ) -> set[str]:
     """Which of `found` reached a stage of `departments` (the rule `_reached` describes)."""
-    workflows = await tasks._workflows(conn, {c.release_version for c in found})
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, {c.release_version for c in found})
+        submitted = list(
+            await conn.execute(
+                text(
+                    "select distinct c.code, c.release_version, s.task_def_key"
+                    " from app.submissions s join app.cases c on c.id = s.case_id"
+                    " where s.status = 'committed' and c.id = any(:ids)"
+                ),
+                {"ids": [c.id for c in found]},
+            )
+        )
 
     def ours(c: tasks.Case) -> set[str]:  # the case's stages in `departments`
         flow = tasks._flow(workflows[c.release_version], c.flow)
@@ -1104,14 +1129,6 @@ async def _reach_of(
 
     stages = {c.process_instance_id: (c, ours(c)) for c in found}
     out: set[str] = set()
-    submitted = await conn.execute(
-        text(
-            "select distinct c.code, c.release_version, s.task_def_key from app.submissions s"
-            " join app.cases c on c.id = s.case_id where s.status = 'committed'"
-            " and c.id = any(:ids)"
-        ),
-        {"ids": [c.id for c in found]},
-    )
     for r in submitted:
         stage = tasks.stage_of(workflows.get(r.release_version) or {"flows": []}, r.task_def_key)
         if stage is not None and stage["department"] in departments:
@@ -1336,6 +1353,29 @@ async def _closed_activities(ctx: ClientContext, closed: list[tasks.Case]) -> di
     return dict(await asyncio.gather(*(read(c) for c in closed)))
 
 
+async def _repaired(
+    ctx: ClientContext, closed: list[tasks.Case]
+) -> dict[UUID, dict[str, StageState]]:
+    """Each closed case's stage runs a repair took back or skipped (`repair.repaired_states`), so
+    that they don't read as cut short by the close (issue 731)."""
+    from zm_api import repair  # it reads this module
+
+    if not closed:
+        return {}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select case_id, action, cancelled from app.case_repairs"
+                " where case_id = any(:ids) order by at, id"
+            ),
+            {"ids": [c.id for c in closed]},
+        )
+        found: dict[UUID, list[Any]] = {}
+        for r in rows.all():
+            found.setdefault(r.case_id, []).append(r)
+    return {case: {**repair.repaired_states(each)} for case, each in found.items()}
+
+
 @dataclass(frozen=True)
 class CaseFile:
     """One confirmed version of a document field (#51); its key stays with the API."""
@@ -1487,6 +1527,7 @@ EventKind = Literal[
     "help_asked",
     "help_answered",
     "priority",
+    "more_time",
 ]
 
 
@@ -1552,6 +1593,8 @@ class Event:
     # rejected the case: its step, the picked reason in `label`, the comment in `reason`; with no
     # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`; those
     # of a step's own trigger (issue 548) name that step, with nobody in `by`
+    # issue 720: `more_time`: `action` is `asked`, `given`, `refused` or `too_late`, the due dates
+    # before and after in `old` and `new`, the reason in `reason`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went;
     # `ask` (issue 844): the approvals it passed without are asked for
@@ -1621,6 +1664,63 @@ def settled_events(moves: Iterable[Any]) -> list[Event]:
         )
         for m in moves
     ]
+
+
+async def _more_time(conn: AsyncConnection, case_id: UUID) -> Sequence[Any]:
+    found = await conn.execute(
+        text(
+            "select x.*, a.name as asker, d.name as decider from app.deadline_extensions x"
+            " left join app.users a on a.id = x.asked_by"
+            " left join app.users d on d.id = x.decided_by where x.case_id = :c"
+        ),
+        {"c": case_id},
+    )
+    return found.all()
+
+
+def more_time_events(
+    rows: Iterable[Any],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    hidden: Collection[str],
+    known: Collection[str] = (),
+) -> list[Event]:
+    """Issue 720: who asked for more time for which step, and what came of it; no item of a field
+    the viewer may not see (`hidden`). Whoever asked may hold the step: unnamed as in
+    `question_events`."""
+    out: list[Event] = []
+    for x in rows:
+        secret = (
+            bool(hidden)
+            and x.task_key not in known
+            and holders.is_secret(workflow, flow, x.task_key, hidden)
+        )
+        shown = x.item and tasks.for_each_field(workflow, x.task_key) not in hidden
+        every = Event(
+            "more_time",
+            x.asked_at,
+            task=x.task_ids[0],
+            task_name=f"{x.step_name} ({x.item})" if shown else x.step_name,
+            by=None if secret else x.asked_by,
+            by_name=None if secret else x.asker,
+            action="asked",
+            reason=x.reason,
+            old=x.old_due.isoformat(),
+            new=x.asked_due.isoformat(),
+        )
+        given = replace(every, new=x.new_due.isoformat())
+        direct = x.decided_by == x.asked_by  # given without asking anyone
+        if not direct:
+            out.append(every)
+        if x.decided_at is not None:
+            action = "refused" if x.state == "refused" else "given"
+            said = {"at": x.decided_at, "action": action, "reason": x.answer}
+            by = {"reason": x.reason} if direct else {"by": x.decided_by, "by_name": x.decider}
+            out.append(replace(given, **said | by))
+        if x.state == "too_late" and x.closed_at is not None:
+            ended = {"at": x.closed_at, "by": None, "by_name": None, "reason": None}
+            out.append(replace(given, **ended, action="too_late"))
+    return out
 
 
 def trigger_rejection(
@@ -1868,6 +1968,8 @@ class CaseDetail:
     open_tasks: list[OpenTask] = field(default_factory=list)
     open_steps: list[holders.Line] = field(default_factory=list)
     """Every open step, whoever may act on it (issue 463)."""
+    overwrites: list[overwrite_reviews.OverwriteOut] = field(default_factory=list)
+    """Answers one person replaced for another (issue 644), for who may accept or correct them."""
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     starting: list[Starting] = field(default_factory=list)
@@ -2298,6 +2400,7 @@ async def get_case(
             )
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
+        longer = await _more_time(conn, case.id)
         targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         rated = {case.release_version: release.workflow}
@@ -2595,6 +2698,7 @@ async def get_case(
     for key_, *people in [
         *((m.task_def_key, m.from_user, m.to_user) for m in moves),
         *((q.task_def_key, q.owner) for q in asked),
+        *((x.task_key, x.asked_by) for x in longer),
         *((e.task_key, e.to_user) for e in automatic),
     ]:
         had.setdefault(key_, set()).update(str(p) for p in people if p)
@@ -2602,8 +2706,24 @@ async def get_case(
     held_by = {s.id: s.holder.user_id for s in steps}
     for t in open_tasks:
         t.assignee = held_by.get(t.id, t.assignee)
+    from zm_api import more_time  # it reads this module
+
+    asks = mine_ids | takes | movable
+    if live and row.status == "open":
+        who_ = more_time.Who(user_id, me.levels, me.roles, bool(admin))
+        asks |= await more_time.offered(ctx, case, workflow, who_, steps, row.on_hold)
+    steps = [replace(s, more_time=s.due is not None and s.id in asks) for s in steps]
     row.holders = list(dict.fromkeys(s.holder for s in steps))
     row.open_tasks = len(steps)  # as in the list: all of them
+    may_correct = corrections.correctable(workflow, case.flow, me.levels, me.roles, bool(admin))
+    overwritten: list[tuple[Any, overwrite_reviews.OverwriteOut]] = []
+    if live and row.status == "open" and (admin or may_correct):
+        overwritten = await overwrite_reviews.shown(
+            ctx,
+            await overwrite_reviews.still_open(ctx, case.id),
+            me.levels,
+            None if admin else may_correct,
+        )
     row.my_tasks = len(mine_ids)
 
     return CaseDetail(
@@ -2648,17 +2768,14 @@ async def get_case(
             steps=step_forms(
                 workflow, flow_def, forms, me.levels, newly, {d.task_def_key for d in decisions}
             ),
-            correctable=corrections.correctable(
-                workflow, case.flow, me.levels, me.roles, bool(admin)
-            )
-            if live
-            else (),
+            correctable=may_correct if live else (),
             named_only=loose,
         )
         if start
         else [],
         open_tasks=open_tasks,
         open_steps=steps,
+        overwrites=[o for _, o in overwritten],
         history=[
             Decision(
                 task=d.task_def_key,
@@ -2711,6 +2828,7 @@ async def get_case(
             + raised
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
+            + more_time_events(longer, workflow, flow_def, blind, told)
             + [hand_over_event(workflow, flow_def, m, hidden, told) for m in moves]
             + [
                 Event(
