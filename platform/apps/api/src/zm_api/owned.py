@@ -22,7 +22,7 @@ from zm_schema.owned import Owned, owned_flows
 
 # the `like` is the index's own condition: without it every value of the client is read
 OWNED_SQL = f"""
-select {tasks._CASE_COLUMNS}, p.field from app.cases join (
+select {tasks._CASE_COLUMNS} from app.cases join (
   select v.case_id, v.field from app.case_values v
   where v.value ->> 'source' like 'flow:%' and v.value ->> 'id' = :code and v.field = any(:fields)
     and not exists (select 1 from app.case_values l where l.case_id = v.case_id
@@ -131,7 +131,7 @@ async def _owned(conn: AsyncConnection, owner: tasks.Case, flows: list[Owned]) -
             "fields": [o.field for o in flows],
         },
     )
-    return [tasks.Case(**{k: v for k, v in r.items() if k != "field"}) for r in rows.mappings()]
+    return [tasks.Case(**r) for r in rows.mappings()]
 
 
 async def _shown(
