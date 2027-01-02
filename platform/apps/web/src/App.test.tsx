@@ -584,20 +584,6 @@ test("issue 693: signing out stops what was still being sent", async () => {
   await waitFor(() => expect(sender.ended.aborted).toBe(true));
 });
 
-test("issue 693: signed in as someone else from another tab, nothing of this person goes out", async () => {
-  const as = (sub: string) => `h.${btoa(JSON.stringify({ sub }))}.s`;
-  signedInApi(sampleUi, { "POST /auth/refresh": () => json({ access_token: as("u-1"), token_type: "bearer", expires_in: 900 }) });
-  renderAt("/app");
-  await screen.findByRole("region", { name: "task_inbox" });
-  const sender = senderOf(client);
-  await refresh();
-  expect(sender.ended.aborted).toBe(false);
-  vi.stubGlobal("fetch", async () => json({ access_token: as("u-2"), token_type: "bearer", expires_in: 900 }));
-  await refresh();
-  expect(sender.ended.aborted).toBe(true);
-  expect(signedIn()).toBe(false); // and the page is loaded anew, as the other person's
-});
-
 test.each(["no answer", "502"])("issue 693: the app stays when only reading it again fails: %s", async (how) => {
   let down = false;
   const calls = signedInApi(sampleUi, {

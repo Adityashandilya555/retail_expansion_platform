@@ -2,7 +2,6 @@
 // cookie the API sets on /auth. One refresh at a time: two with the same cookie would look like a
 // reused token, and the API would revoke the whole session.
 import { createApiClient, type components } from "@zm/api-client";
-import { stopSending } from "@zm/blocks";
 import type { BrandLook, ZmLookOverride } from "@zm/ui";
 import { setSentryTag } from "@zm/ui/sentry";
 
@@ -47,22 +46,7 @@ export function savedWorkspace(): Workspace | null {
   }
 }
 
-const whose = (t: string | null) => {
-  try {
-    return (JSON.parse(atob((t ?? "").split(".")[1]?.replace(/-/g, "+").replace(/_/g, "/") ?? "")) as { sub?: string }).sub;
-  } catch {
-    return undefined;
-  }
-};
-
 function keep(t: TokenOut) {
-  // the tabs share one cookie: someone else signed in from another one (issue 693). This page, its forms too, is the first one's
-  if (token && whose(token) !== whose(t.access_token)) {
-    stopSending(api);
-    token = null;
-    window.location.reload();
-    return;
-  }
   token = t.access_token;
   clearTimeout(timer);
   timer = setTimeout(() => void refresh(), Math.max(t.expires_in - 60, 5) * 1000);
